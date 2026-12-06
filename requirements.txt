@@ -1,0 +1,15 @@
+# Milestone 1 — core routers + preflight (all free / open-source)
+httpx>=0.27
+python-dotenv>=1.0
+edge-tts>=6.1          # free Microsoft neural TTS (te-IN / en-IN / hi-IN), no API key
+
+# Tests
+pytest>=8.0
+
+# Added in later milestones:
+#   M2  pydantic>=2.7 (call payload models)
+#   M3  apscheduler>=3.10 (15-day waterfall scheduler)
+#   M4  fastapi, uvicorn[standard] (browser mic console)
+#
+# Optional offline STT fallback (CPU, no key). Install only if you want it:
+#   pip install faster-whisper
