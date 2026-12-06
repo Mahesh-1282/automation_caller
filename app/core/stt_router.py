@@ -34,6 +34,28 @@ class STTError(RuntimeError):
     pass
 
 
+def decode_audio_16k(audio: bytes):
+    """Decode any audio (mp3/wav/webm/ogg) to mono float32 16 kHz samples.
+
+    We decode ourselves instead of letting faster-whisper do it: its decoder
+    passes an argument (metadata_errors) that newer PyAV releases removed.
+    """
+    import av
+    import numpy as np
+
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+    chunks = []
+    with av.open(io.BytesIO(audio), mode="r") as container:
+        for frame in container.decode(audio=0):
+            for out in resampler.resample(frame):
+                chunks.append(out.to_ndarray().reshape(-1))
+        for out in resampler.resample(None):  # flush
+            chunks.append(out.to_ndarray().reshape(-1))
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32) / 32768.0
+
+
 def local_whisper_available() -> bool:
     try:
         import faster_whisper  # noqa: F401
@@ -89,7 +111,7 @@ class STTRouter:
                 WhisperModel, self.settings.local_whisper_model, device="cpu", compute_type="int8")
 
         def run() -> str:
-            segments, _ = self._local_model.transcribe(io.BytesIO(audio), language=language, beam_size=1)
+            segments, _ = self._local_model.transcribe(decode_audio_16k(audio), language=language, beam_size=5)
             return " ".join(s.text for s in segments).strip()
 
         text = await asyncio.to_thread(run)

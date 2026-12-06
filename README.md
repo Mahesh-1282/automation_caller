@@ -17,7 +17,8 @@ line (Exotel / Plivo / Twilio) is only needed for production. It costs about
 | Milestone | What | State |
 |---|---|---|
 | 1 | Tenent discovery, LLM/STT/TTS routers, preflight, migration | **done** |
-| 2 | Conversation state machine + 4-layer validator + 8 persona tests | next |
+| 2a | Conversation engine (te/hi/en) + rule-based number reading + voice self-test | **done** |
+| 2b | 4-layer validator + 8 persona tests | next |
 | 3 | Tenent write path, 15-day waterfall scheduler, Telegram fallback | |
 | 4 | Browser mic console (`/console`) | |
 | 5 | Telephony adapter + deploy docs | |
@@ -30,6 +31,27 @@ cp .env.example .env        # add any free keys you have; all optional
 .venv/bin/python scripts/preflight_check.py
 .venv/bin/python -m pytest -q
 ```
+
+### Talk to the caller (self-test)
+
+```bash
+.venv/bin/pip install faster-whisper      # free offline speech-to-text
+.venv/bin/python scripts/self_test_call.py --text                 # logic only, seconds
+.venv/bin/python scripts/self_test_call.py --lang hi en --stt-model medium
+```
+
+A scripted owner talks to the caller in Telugu, Hindi and English. The owner's
+lines are spoken with edge-tts and transcribed by Whisper before the caller hears
+them. Every turn and the stitched `call.mp3` are saved under `runtime/self_test/<lang>/`.
+
+How the caller understands owners:
+1. Spoken numbers in any script become digits (`రెండు`/`rendu`/`दो`/`two` → 2,
+   `ఫుల్`/`फुल`/`full` → 0). See `app/core/numbers.py`.
+2. Rules handle busy, opt-out and yes/no, and pick out clear "`<N> sharing … <count>`"
+   phrases.
+3. The LLM maps the remaining numbers to room types. Rule matches fill its gaps
+   and win when the two disagree.
+4. No number is accepted until it has been read back and the owner says yes.
 
 Supabase and Telegram credentials are read from `../Tenent/.env` automatically
 (`TENENT_ENV_FILE`), so they are not duplicated here.
