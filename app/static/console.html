@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talk to the Tenent caller</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;600;800&family=Noto+Sans+Telugu:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink: #1d2550;        /* indigo ink: the caller's voice */
+    --paper: #eef2f8;      /* pale sky paper */
+    --line: #c9d3e6;
+    --marigold: #f2a900;   /* the owner: you */
+    --leaf: #2e7d4f;       /* passed */
+    --sindoor: #c4402f;    /* recording / failed */
+    --muted: #5b6488;
+    font-family: "Mukta", "Noto Sans Telugu", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font-size: 18px; line-height: 1.5; }
+  main { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; min-height: 100vh; }
+  aside { padding: 2.5rem 2rem; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 1.75rem; }
+  h1 { font-size: 2rem; line-height: 1.1; font-weight: 800; margin: 0 0 .6rem; letter-spacing: -0.01em; }
+  aside p { margin: 0; color: var(--muted); font-size: 1rem; }
+  fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+  legend { font-weight: 600; margin-bottom: .5rem; font-size: 1rem; }
+  .choice input { position: absolute; opacity: 0; }
+  .choice span { display: inline-block; padding: .35rem .9rem; border: 1.5px solid var(--ink); border-radius: 999px; cursor: pointer; font-size: 1rem; }
+  .choice input:checked + span { background: var(--ink); color: var(--paper); }
+  .choice input:focus-visible + span, button:focus-visible, input[type=text]:focus-visible { outline: 3px solid var(--marigold); outline-offset: 2px; }
+  button { font: inherit; cursor: pointer; }
+  .start { background: var(--ink); color: var(--paper); border: 0; border-radius: 10px; padding: .75rem 1rem; font-weight: 600; }
+  .start:disabled { opacity: .5; cursor: default; }
+
+  /* the one bold thing: the mic */
+  .mic-wrap { display: flex; flex-direction: column; align-items: center; gap: .75rem; margin-top: auto; }
+  .mic { width: 168px; height: 168px; border-radius: 50%; border: 0; background: var(--marigold); color: var(--ink);
+         font-weight: 800; font-size: 1.15rem; box-shadow: 0 0 0 10px rgba(242,169,0,.18); transition: transform .12s, background .12s; }
+  .mic:disabled { background: var(--line); box-shadow: none; color: var(--muted); cursor: default; }
+  .mic.rec { background: var(--sindoor); color: #fff; box-shadow: 0 0 0 10px rgba(196,64,47,.2); animation: pulse 1.2s infinite; }
+  .mic:active:not(:disabled) { transform: scale(.97); }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 22px rgba(196,64,47,.08); } }
+  @media (prefers-reduced-motion: reduce) { .mic.rec { animation: none; } }
+  .hint { font-size: .9rem; color: var(--muted); text-align: center; }
+  .typed { display: flex; gap: .5rem; width: 100%; }
+  .typed input { flex: 1; font: inherit; font-size: 1rem; padding: .5rem .7rem; border: 1.5px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); }
+  .typed button { border: 1.5px solid var(--ink); background: transparent; border-radius: 8px; padding: 0 .8rem; color: var(--ink); }
+
+  section.call { padding: 2.5rem clamp(1.25rem, 4vw, 4rem); display: flex; flex-direction: column; gap: 1.5rem; max-width: 980px; }
+  .status { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; border-bottom: 1px solid var(--line); padding-bottom: .75rem; }
+  .status strong { font-size: 1.1rem; }
+  .status span { color: var(--muted); font-size: .95rem; }
+  ol.lines { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 1.1rem; }
+  ol.lines li { max-width: 68ch; }
+  li.caller { align-self: flex-start; }
+  li.owner { align-self: flex-end; text-align: right; }
+  .who { font-size: .85rem; color: var(--muted); }
+  .said { font-size: 1.2rem; padding: .6rem 1rem; border-radius: 14px; display: inline-block; text-align: left; }
+  li.caller .said { background: #fff; border: 1px solid var(--line); border-top-left-radius: 3px; }
+  li.owner .said { background: var(--marigold); border-top-right-radius: 3px; }
+  .meta { font-size: .85rem; color: var(--muted); margin-top: .25rem; }
+  .empty { color: var(--muted); font-size: 1.1rem; max-width: 52ch; }
+
+  .result { border-left: 6px solid var(--muted); padding: .25rem 0 .25rem 1.25rem; }
+  .result.pass { border-color: var(--leaf); }
+  .result.fail { border-color: var(--sindoor); }
+  .result h2 { margin: 0 0 .35rem; font-size: 1.4rem; }
+  .result dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; margin: .5rem 0; font-size: 1rem; }
+  .result dt { color: var(--muted); }
+  .result dd { margin: 0; }
+  details { font-size: .9rem; }
+  details pre { background: #fff; border: 1px solid var(--line); padding: 1rem; border-radius: 8px; overflow: auto; max-height: 360px; }
+  .error { color: var(--sindoor); font-weight: 600; }
+  @media (max-width: 760px) {
+    main { grid-template-columns: 1fr; }
+    aside { border-right: 0; border-bottom: 1px solid var(--line); }
+    .mic { width: 132px; height: 132px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <aside>
+    <div>
+      <h1>Talk to the Tenent caller</h1>
+      <p>You are the hostel owner. Speak in Telugu, Hindi or English; nothing is sent to the live site.</p>
+    </div>
+    <fieldset>
+      <legend>Call type</legend>
+      <label class="choice"><input type="radio" name="flow" value="refresh" checked><span>Bed refresh</span></label>
+      <label class="choice"><input type="radio" name="flow" value="onboarding"><span>New PG listing</span></label>
+    </fieldset>
+    <fieldset>
+      <legend>Language</legend>
+      <label class="choice"><input type="radio" name="lang" value="te-IN" checked><span>తెలుగు</span></label>
+      <label class="choice"><input type="radio" name="lang" value="hi-IN"><span>हिन्दी</span></label>
+      <label class="choice"><input type="radio" name="lang" value="en-IN"><span>English</span></label>
+    </fieldset>
+    <button class="start" id="start">Start call</button>
+    <div class="mic-wrap">
+      <button class="mic" id="mic" disabled aria-pressed="false">Hold to talk</button>
+      <div class="hint" id="hint">Start a call first. Then hold the button (or the space bar) while you speak.</div>
+      <form class="typed" id="typed">
+        <input type="text" id="text" placeholder="…or type the owner's reply" disabled aria-label="Type the owner's reply">
+        <button type="submit" id="send" disabled>Send</button>
+      </form>
+    </div>
+  </aside>
+
+  <section class="call" aria-live="polite">
+    <div class="status"><strong id="status">No call yet</strong><span id="providers"></span></div>
+    <ol class="lines" id="lines"><li class="empty">Choose a call type and language, then press Start call. The caller speaks first.</li></ol>
+    <div id="result"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let sid = null, recorder = null, chunks = [], busy = false;
+const player = new Audio();
+
+fetch("/api/health").then(r => r.json()).then(h => {
+  const ears = h.stt.map(s => s === "local" ? `Whisper ${h.local_whisper_model} on this computer` : s === "groq" ? "Groq Whisper" : s);
+  $("providers").textContent = `Speech-to-text: ${ears.join(", ") || "none, type instead"}. Understanding: ${h.llm[0] || "rules only"}.`;
+}).catch(() => {});
+
+function addLine(role, text, meta) {
+  const list = $("lines");
+  list.querySelector(".empty")?.remove();
+  const li = document.createElement("li");
+  li.className = role;
+  li.innerHTML = `<div class="who">${role === "caller" ? "Caller" : "You"}</div><div class="said"></div>${meta ? `<div class="meta"></div>` : ""}`;
+  li.querySelector(".said").textContent = text;
+  if (meta) li.querySelector(".meta").textContent = meta;
+  list.appendChild(li);
+  li.scrollIntoView({ behavior: "smooth", block: "end" });
+}
+
+function play(b64) {
+  if (!b64) return;
+  player.src = "data:audio/mpeg;base64," + b64;
+  player.play().catch(() => {});
+}
+
+function setLive(on) {
+  $("mic").disabled = !on; $("text").disabled = !on; $("send").disabled = !on;
+  $("hint").textContent = on ? "Hold the button (or the space bar) while you speak, then let go." : "Call ended. Start a new one to try again.";
+}
+
+$("start").onclick = async () => {
+  const flow = document.querySelector("input[name=flow]:checked").value;
+  const language = document.querySelector("input[name=lang]:checked").value;
+  $("lines").innerHTML = ""; $("result").innerHTML = "";
+  $("status").textContent = "Calling…";
+  $("start").disabled = true;
+  try {
+    const r = await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow, language }) });
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const d = await r.json();
+    sid = d.id;
+    addLine("caller", d.caller_text);
+    play(d.audio);
+    $("status").textContent = flow === "refresh" ? "Bed refresh call in progress" : "New PG listing call in progress";
+    setLive(true);
+  } catch (e) {
+    $("status").innerHTML = `<span class="error">Could not start the call: ${e.message}</span>`;
+  } finally { $("start").disabled = false; }
+};
+
+async function sendTurn(form) {
+  if (busy || !sid) return;
+  busy = true; $("hint").textContent = "Listening to what you said…";
+  try {
+    const r = await fetch(`/api/sessions/${sid}/turn`, { method: "POST", body: form });
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const d = await r.json();
+    addLine("owner", d.heard, d.stt ? `Heard by ${d.stt.model} in ${(d.stt.ms / 1000).toFixed(1)} s` : "Typed");
+    addLine("caller", d.caller_text);
+    play(d.audio);
+    if (d.done) { setLive(false); showResult(d.result); $("status").textContent = "Call ended"; }
+    else $("hint").textContent = "Hold the button (or the space bar) while you speak, then let go.";
+  } catch (e) {
+    $("hint").innerHTML = `<span class="error">${e.message}</span>`;
+  } finally { busy = false; }
+}
+
+async function startRec() {
+  if (busy || recorder || $("mic").disabled) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    player.pause();
+    chunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    recorder.onstop = () => {
+      stream.getTracks().forEach(t => t.stop());
+      const type = recorder.mimeType || "audio/webm";
+      const blob = new Blob(chunks, { type });
+      recorder = null;
+      const f = new FormData();
+      f.append("audio", blob, "owner." + (type.includes("mp4") ? "mp4" : type.includes("ogg") ? "ogg" : "webm"));
+      sendTurn(f);
+    };
+    recorder.start();
+    $("mic").classList.add("rec"); $("mic").textContent = "Listening"; $("mic").setAttribute("aria-pressed", "true");
+  } catch (e) {
+    $("hint").innerHTML = `<span class="error">Microphone blocked. Allow it in the browser's site settings, or type instead.</span>`;
+  }
+}
+function stopRec() {
+  if (!recorder) return;
+  recorder.stop();
+  $("mic").classList.remove("rec"); $("mic").textContent = "Hold to talk"; $("mic").setAttribute("aria-pressed", "false");
+}
+const mic = $("mic");
+mic.addEventListener("pointerdown", startRec);
+mic.addEventListener("pointerup", stopRec);
+mic.addEventListener("pointerleave", stopRec);
+document.addEventListener("keydown", (e) => { if (e.code === "Space" && document.activeElement !== $("text") && !e.repeat) { e.preventDefault(); startRec(); } });
+document.addEventListener("keyup", (e) => { if (e.code === "Space" && document.activeElement !== $("text")) { e.preventDefault(); stopRec(); } });
+
+$("typed").onsubmit = (e) => {
+  e.preventDefault();
+  const t = $("text").value.trim();
+  if (!t) return;
+  $("text").value = "";
+  const f = new FormData(); f.append("text", t); sendTurn(f);
+};
+
+function showResult(r) {
+  const v = r.validation;
+  const passed = v && v.passed;
+  const box = document.createElement("div");
+  box.className = "result " + (passed ? "pass" : v ? "fail" : "");
+  const headline = passed ? "All four checks passed" : v ? "Needs a human check" : "No numbers to check";
+  const layers = v ? Object.entries(v.layers).map(([k, x]) => `${k}: ${x === true ? "pass" : x === false ? "fail" : x ?? "not run"}`).join(", ") : "";
+  box.innerHTML = `<h2></h2><dl>
+      <dt>Call ended as</dt><dd class="s"></dd>
+      <dt>Tenent would get</dt><dd class="w"></dd>
+      ${v ? `<dt>Checks</dt><dd class="l"></dd>` : ""}
+      ${v && v.flags.length ? `<dt>Flags</dt><dd class="f"></dd>` : ""}
+    </dl><details><summary>Everything the caller recorded</summary><pre></pre></details>`;
+  box.querySelector("h2").textContent = headline;
+  box.querySelector(".s").textContent = r.status;
+  box.querySelector(".w").textContent = r.would_send;
+  if (v) box.querySelector(".l").textContent = layers;
+  if (v && v.flags.length) box.querySelector(".f").textContent = v.flags.join(", ");
+  box.querySelector("pre").textContent = JSON.stringify(r, null, 2);
+  $("result").appendChild(box);
+}
+</script>
+</body>
+</html>

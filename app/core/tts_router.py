@@ -4,6 +4,7 @@ Returns MP3 bytes. Telephony adapters (M5) convert to 8 kHz mu-law as needed.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 
@@ -40,12 +41,17 @@ class TTSRouter:
         voice = voice or pick_voice(language, gender)
         started = time.perf_counter()
         buf = bytearray()
-        try:
-            async for chunk in edge_tts.Communicate(text, voice, rate=rate).stream():
-                if chunk["type"] == "audio":
-                    buf.extend(chunk["data"])
-        except Exception as exc:
-            raise TTSError(f"edge-tts failed for {voice}: {exc}") from exc
+        for attempt in range(3):  # the free service sometimes drops the connection mid-stream
+            buf = bytearray()
+            try:
+                async for chunk in edge_tts.Communicate(text, voice, rate=rate).stream():
+                    if chunk["type"] == "audio":
+                        buf.extend(chunk["data"])
+                break
+            except Exception as exc:
+                if attempt == 2:
+                    raise TTSError(f"edge-tts failed for {voice}: {exc}") from exc
+                await asyncio.sleep(0.5 * (attempt + 1))
         if not buf:
             raise TTSError(f"edge-tts returned no audio for {voice}")
         return TTSResult(bytes(buf), voice, "edge-tts", int((time.perf_counter() - started) * 1000))

@@ -135,11 +135,13 @@ class LLMRouter:
         return text
 
     async def _run(self, messages: list[dict], *, json_mode: bool, temperature: float, max_tokens: int,
-                   only: str | None = None) -> tuple[LLMResult, dict | None]:
+                   only: str | None = None, avoid: str | None = None) -> tuple[LLMResult, dict | None]:
         attempts: list[str] = []
         client = self._client or httpx.AsyncClient()
+        # avoid: try other providers first (an "independent" second opinion), that one only as last resort
+        order = sorted(self.providers, key=lambda p: p.name == avoid) if avoid else self.providers
         try:
-            for p in self.providers:
+            for p in order:
                 if only and p.name != only:
                     continue
                 started = time.perf_counter()
@@ -164,8 +166,8 @@ class LLMRouter:
         return result
 
     async def chat_json(self, messages: list[dict], *, temperature: float = 0.0, max_tokens: int = 512,
-                        only: str | None = None) -> tuple[dict, LLMResult]:
+                        only: str | None = None, avoid: str | None = None) -> tuple[dict, LLMResult]:
         result, parsed = await self._run(messages, json_mode=True, temperature=temperature,
-                                         max_tokens=max_tokens, only=only)
+                                         max_tokens=max_tokens, only=only, avoid=avoid)
         assert parsed is not None
         return parsed, result

@@ -33,7 +33,10 @@ from app.core.llm_router import (  # noqa: E402
     PROVIDER_BASE_URLS, LLMError, LLMProvider, LLMRouter,
 )
 from app.core.stt_router import STTRouter, local_whisper_available  # noqa: E402
+from app.core.numbers import normalize_numbers  # noqa: E402
 from app.core.tts_router import TTSRouter  # noqa: E402
+from app.core.validator import _audit  # noqa: E402
+from app.integrations.tenent_client import TenentClient, TenentError  # noqa: E402
 
 # Preferred models, best first. Only ones the provider actually lists are tried.
 CANDIDATES = {
@@ -64,7 +67,9 @@ PROBE_MESSAGES = [
         f"Room variants: {VARIANTS}. "
         'Reply with ONLY a JSON object: {"counts": {"<variant label exactly as given>": <integer or null>}}'
     )},
-    {"role": "user", "content": "Owner said: \"2 sharing lo rendu beds unnayi, 3 sharing full ayipoyindi\""},
+    # normalised exactly like the live engine does before the LLM sees it ("rendu" -> 2, "full ..." -> "0 (full)")
+    {"role": "user", "content": "Owner said: \"" + normalize_numbers(
+        "2 sharing lo rendu beds unnayi, 3 sharing full ayipoyindi", "te") + "\""},
 ]
 EXPECTED = {"2 Sharing AC": 2, "3 Sharing Non-AC": 0}
 
@@ -272,15 +277,17 @@ async def check_supabase(client: httpx.AsyncClient, s: Settings, report: Report)
                    f"{with_cap}/{len(rows)} — the rest use DEFAULT_MAX_BEDS_PER_VARIANT={s.default_max_beds_per_variant} for the bounds check")
 
         missing = []
-        for table in ("automation_call_jobs", "automation_call_logs", "automation_call_reviews", "automation_opt_outs"):
+        tables = ("automation_call_jobs", "automation_call_logs", "automation_call_reviews", "automation_opt_outs",
+                  "automation_onboarding_jobs", "automation_onboarding_call_logs")
+        for table in tables:
             r = await client.get(f"{rest}/{table}", params={"select": "*", "limit": "0"}, headers=h, timeout=15)
             if r.status_code >= 400:
                 missing.append(table)
         if missing:
             report.add("Supabase", "automation_* tables", "WARN",
-                       "not created yet — run migrations/001_automation_caller_tables.sql in the SQL Editor")
+                       f"missing {', '.join(missing)}: run migrations/001 and 002 in the SQL Editor, then enable RLS")
         else:
-            report.add("Supabase", "automation_* tables", "PASS", "all 4 present")
+            report.add("Supabase", "automation_* tables", "PASS", f"all {len(tables)} present")
     except httpx.HTTPError as exc:
         report.add("Supabase", "connection", "FAIL", str(exc)[:140])
 
@@ -300,6 +307,42 @@ async def check_telegram(client: httpx.AsyncClient, s: Settings, report: Report)
         report.add("Telegram", "getMe", "FAIL", str(exc)[:140])
 
 
+async def check_tenent_api(client: httpx.AsyncClient, s: Settings, report: Report) -> None:
+    report.add("Caller", "CALLER_PEPPER (phone hashing)", "PASS" if s.caller_pepper else "WARN",
+               "" if s.caller_pepper else "not set: real calls refuse to run without it")
+    report.add("Caller", "GOOGLE_MAPS_API_KEY (lead phone lookup)", "PASS" if s.google_maps_api_key else "SKIP",
+               f"set; capped at {s.places_daily_cap}/day (not called here, to save quota)" if s.google_maps_api_key
+               else "needed only for onboarding real leads")
+    if not s.caller_shared_secret:
+        report.add("Tenent API", "/api/internal/caller", "SKIP", "CALLER_SHARED_SECRET not set")
+        return
+    try:
+        amenities = await TenentClient.from_settings(s, client=client).amenities()
+        report.add("Tenent API", "signed GET /amenities", "PASS", f"{len(amenities)} amenities, HMAC accepted")
+    except TenentError as exc:
+        hint = {404: "endpoints not deployed yet (Tenent side)", 401: "secret differs from Tenent's Cloudflare Secret"}
+        report.add("Tenent API", "signed GET /amenities", "FAIL", hint.get(exc.status, str(exc)[:120]))
+
+
+async def check_auditor(s: Settings, report: Report) -> None:
+    """Layer 4 must tell a right claim from a wrong one, or every call would pass (or fail) blindly."""
+    chain = [n for n in s.llm_provider_order if report.active["llm"].get(n, {}).get("ok")]
+    if not chain:
+        report.add("Validator", "Layer-4 auditor", "SKIP", "no working LLM")
+        return
+    from app.core.llm_router import build_providers
+    llm = LLMRouter(build_providers(s, report.active))
+    tr = [{"role": "caller", "text": "How many beds are free in 2 Sharing AC and 3 Sharing Non-AC?"},
+          {"role": "owner", "text": "two sharing has 2 beds, three sharing is full"},
+          {"role": "caller", "text": "Let me confirm: 2 Sharing AC: 2 beds free, 3 Sharing Non-AC: full. Is that correct?"},
+          {"role": "owner", "text": "yes correct"}]
+    right, _ = await _audit(llm, tr, "- 2 Sharing AC: 2 beds free now\n- 3 Sharing Non-AC: full (0 beds free)", None)
+    wrong, info = await _audit(llm, tr, "- 2 Sharing AC: 5 beds free now\n- 3 Sharing Non-AC: full (0 beds free)", None)
+    ok = right is not None and wrong is not None and right >= 0.8 > wrong
+    report.add("Validator", f"Layer-4 auditor ({info.get('provider')}/{info.get('model')})", "PASS" if ok else "WARN",
+               f"right claim {right}, wrong claim {wrong}" + ("" if ok else " — auditor does not separate them"))
+
+
 # ---------------------------------------------------------------------------- main
 async def main(limit: int) -> int:
     s = Settings.load()
@@ -314,9 +357,11 @@ async def main(limit: int) -> int:
         await check_tts_stt(s, report)
         await check_supabase(client, s, report)
         await check_telegram(client, s, report)
+        await check_tenent_api(client, s, report)
 
     llm_ok = [n for n in s.llm_provider_order if report.active["llm"].get(n, {}).get("ok")]
     report.active["llm_chain"] = llm_ok
+    await check_auditor(s, report)
     report.active["generated_at"] = datetime.now(timezone.utc).isoformat()
     path = save_active_providers(report.active)
 
@@ -331,7 +376,7 @@ async def main(limit: int) -> int:
     tts_ok = any(v.get("ok") for v in report.active["tts"].values())
     tenglish_ok = [n for n in llm_ok if report.active["llm"][n].get("tenglish_ok")]
     if tenglish_ok and tts_ok:
-        print("  READY for Milestone 2")
+        print("  READY: an LLM reads Tenglish correctly and TTS works")
         return 0
     if llm_ok and tts_ok:
         print("  PARTIAL: an LLM answers, but none got the Tenglish vacancy test right.\n"

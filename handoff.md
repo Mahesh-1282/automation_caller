@@ -1,213 +1,157 @@
-# automation_caller — handoff
+# automation_caller: handoff
 
-_Last updated: 2026-12-07_
+_Last updated: 2026-12-10. Read it with `../Tenent/docs/AUTOCALLER-BRIEF.md` and `docs/TENENT-CONTRACT.md`._
 
 ## 1. The goal
 
-Build **automation_caller**, an AI voice caller that keeps bed vacancies fresh in
-the **Tenent** hostel marketplace (sibling folder `../Tenent`).
+An AI voice caller for the **Tenent** hostel marketplace (sibling folder `../Tenent`). It speaks Telugu, Hindi and English and runs two jobs:
 
-The target flow:
+- **Refresh.** Every 15 days it calls owners who ignored the Telegram "still correct?" alert and asks how many beds are free per room type. A 4-layer validator then decides between two routes:
+  - **all four pass:** Tenent `/stock`, which updates stock and freshness, rebuilds the snapshot and alerts students;
+  - **otherwise:** a review row plus Tenent `/review`, which asks the owner to confirm on Telegram.
+- **Onboarding** (added on 2026-12-09 by the Tenent brief). It calls Google Places leads that are not on Tenent and collects rent, total beds and free beds per room type, gender, food, amenities, deposit, gate time, area, owner name, and three separate consents. Tenent `/onboard` then creates a **pending** listing and returns a Telegram claim link for photos.
 
-1. Every 15 days, owners who ignored the free Telegram "still correct?" alert get
-   an automated call in **Telugu, Hindi or English**.
-2. The caller asks how many beds are free per room type, reads the numbers back,
-   and accepts them only after an explicit "yes".
-3. A **4-layer validator** checks the result:
-   - read-back confirmed;
-   - each count is between 0 and `meta.total_beds`;
-   - no sudden suspicious jump from the last count;
-   - an independent LLM auditor scores confidence.
-4. If all four pass, Tenent is updated: stock, freshness date, R2 snapshot,
-   student alerts. Otherwise the call goes to an admin review queue and the owner
-   gets a Telegram confirmation request.
-
-Constraints from the user:
-- **Free models and free tiers only**: NVIDIA NIM testing keys, Groq, Gemini,
-  local Ollama, edge-tts and Whisper.
-- Claude tests keys and behaviour itself.
-- Real telephony (Exotel/Plivo/Twilio, about ₹1–2 per minute) is only for
-  production. Development uses simulator and browser-mic modes at ₹0.
-
-The original milestone plan came from the pasted spec:
-- M1: discovery, routers, preflight
-- M2: conversation and validator
-- M3: Tenent write path and scheduler
-- M4: browser mic console
-- M5: telephony
+Constraints:
+- **Free models and tiers only:** NVIDIA, Groq, Gemini, Ollama, edge-tts, Whisper.
+- Org policy forbids DROP, DELETE, ALTER, TRUNCATE, CREATE OR REPLACE TABLE, INSERT OVERWRITE and RENAME TABLE, so migrations are CREATE-only.
+- Python never writes listing stock directly. Every change goes through Tenent's signed endpoints.
+- Phones from Google are never stored; logs keep `sha256(E.164 + pepper)`.
+- Commits are authored as **Mahesh-1282** (repo-local config).
 
 ## 2. Current status
 
 | Item | State |
 |---|---|
-| M1: routers, preflight, migration | ✅ Done. Pushed to `github.com/Mahesh-1282/automation_caller`, `main` @ `9fc34af`. |
-| M2a: conversation engine, number rules, voice self-test | ✅ Done locally, **not yet committed** (see section 4). |
-| Voice self-test, all 3 languages | ✅ te / hi / en each pass with real TTS → Whisper → engine. Audio is in `runtime/self_test/<lang>/call.mp3`. |
-| Unit tests | ✅ 25 pass, offline (`.venv/bin/python -m pytest -q`). |
-| M2b: 4-layer validator + 8 persona tests | ⏳ Next. |
-| Migration `001_automation_caller_tables.sql` | ⏳ Written, **not applied**. The user or an authorised engineer runs it in the Supabase SQL Editor, then enables RLS on the 4 tables. |
-| NVIDIA / Groq / Gemini keys | ❌ None yet. Only local Ollama (`qwen2.5:7b`) is available. |
-| Preflight | Shows **PARTIAL**: Ollama fails the Tenglish probe. The probe sends raw text **without** the new number normaliser, so it is stricter than the real engine. Consider normalising in the probe. |
-| Tenent read access | ✅ Read-only. 18 active listings. 48 of 65 variants have `meta.total_beds`. `@TenentPartnerBot` `getMe` works. Credentials are read from `../Tenent/.env` and never copied. |
+| M1 routers, preflight, migration 001 | ✅ pushed earlier |
+| M2a refresh conversation and voice self-test | ✅ pushed earlier |
+| M2b 4-layer validator, 8 refresh personas | ✅ `tests/test_refresh_personas.py` |
+| M3 Tenent client (HMAC, retries, idempotency), call rules, store, refresh runner, scheduler | ✅ built and tested against `fake_tenent`; ⏳ waiting for Tenent's real endpoints |
+| M3b onboarding conversation, Places lookup, phone hashing, 8 onboarding personas, migration 002 | ✅ built and tested against `fake_tenent`; ⏳ same wait |
+| M4 browser mic console (`app/web.py`) | ✅ works locally; WebM mic audio was checked through Whisper |
+| M5 telephony | ❌ blocked on Exotel/Plivo, DLT registration and 140/1600 numbers (see section 6) |
+| Tests | ✅ **88 pass** offline: `.venv/bin/python -m pytest -q` |
+| `run_scheduler.py --fake-tenent`, text, all 3 languages, real Ollama | ✅ refresh `auto_updated` and onboarding `onboarded` in te, hi and en |
+| `--voice` runs (edge-tts → Whisper large-v3-turbo) | Refresh passes in te and hi. Onboarding is the weak spot, because one-word answers get garbled by Whisper. See section 5, items 14–16. |
+| Migrations 001 and 002 | ⏳ written, **not applied** (Mahesh runs them in the SQL Editor, then enables RLS) |
+| Keys | ❌ No NVIDIA, Groq or Gemini keys; only local Ollama `qwen2.5:7b`. ❌ No `CALLER_SHARED_SECRET`, `CALLER_PEPPER` or `GOOGLE_MAPS_API_KEY` yet. |
 
 Environment:
-- Python 3.14 venv at `.venv`.
-- `faster-whisper` 1.2.1 with PyAV 19.0.2.
-- Ollama runs at `localhost:11434` with `qwen2.5:7b` and `qwen2.5:1.5b`.
-- The Whisper `large-v3-turbo` model is cached in `~/.cache/huggingface`, about 1.6 GB.
-
-Git identity for this repo is set repo-locally to **Mahesh-1282**. It is required:
-see section 5.
+- Python 3.14 venv `.venv`, with faster-whisper 1.2.1, PyAV 19 and fastapi.
+- Ollama is started with `ollama serve` and has `qwen2.5:7b`.
+- Whisper `large-v3-turbo` is cached in `~/.cache/huggingface`.
 
 ## 3. Files involved
 
-### automation_caller
-
 | File | Role |
 |---|---|
-| `app/config.py` | Settings. Reads `.env`, plus Supabase/Telegram values from `../Tenent/.env`. Holds the preflight results file (`runtime/active_providers.json`). |
-| `app/core/llm_router.py` | OpenAI-compatible chain NVIDIA → Groq → Gemini → Ollama. Falls back on HTTP errors, empty replies or bad JSON. |
-| `app/core/stt_router.py` | Groq Whisper, then local faster-whisper. `decode_audio_16k()` does its own PyAV decode. |
-| `app/core/tts_router.py` | edge-tts voices for te-IN, hi-IN and en-IN. |
-| `app/core/numbers.py` | **New.** Spoken numbers → digits (te/hi/en, scripts and romanised). Keyword intents (yes/no/busy/opt-out). `rule_extract()` for "N sharing … count". |
-| `app/core/conversation.py` | **New.** `CallSession` state machine GREET → COLLECT → READBACK → DONE. Fixed templates per language. LLM only for understanding. |
-| `scripts/preflight_check.py` | Tests every provider for real and writes `runtime/active_providers.json`. |
-| `scripts/self_test_call.py` | **New.** Scripted owner personas talk to the caller with real voice on both sides (`--text` for logic only, `--stt-model`). |
-| `migrations/001_automation_caller_tables.sql` | 4 additive tables. CREATE-only, no delete grant. |
-| `tests/` | `test_llm_router.py`, `test_preflight.py`, `test_numbers.py` (new), `test_conversation.py` (new). |
-| `README.md` | Setup, the Tenent integration contract, how understanding works. |
+| `app/config.py` | Settings. Reads `.env`, plus Supabase/Telegram values from `../Tenent/.env`. Also the Tenent URL, shared secret, pepper, Places key, store and transport settings. |
+| `app/core/llm_router.py` | OpenAI-compatible fallback chain. `avoid=` lets the auditor prefer a different provider. |
+| `app/core/stt_router.py` | Groq, then local Whisper. `prompt=` passes the caller's question as context. `looks_hallucinated()` discards invented text. |
+| `app/core/tts_router.py` | edge-tts, retried up to 3 times. |
+| `app/core/numbers.py` | Spoken numbers and amounts in three scripts (`ఏడున్నర వేలు`, `साढ़े सात हज़ार` → 7500), times, phone numbers, yes/no/busy/opt-out, `fuzzy_yes_no`, and the Whisper misspellings seen so far. |
+| `app/core/lexicon.py` | Onboarding keywords: gender, room types, meals, veg/non-veg, amenities with negation, owner/manager, already listed, wrong number, name cleanup. |
+| `app/core/conversation.py` | Refresh state machine. Its first sentence says "automated" and "recorded". `hangup()` ends the call as dropped. |
+| `app/core/onboarding.py` | Onboarding state machine: DISCLOSE → ROLE → PERMISSION → COLLECT → READBACK (fix only what was wrong) → 3 consents → CLOSE. |
+| `app/core/validator.py` | The 4 layers for refresh and for onboarding (price band, price order, free ≤ total, consent). The auditor checks each claim separately. |
+| `app/integrations/tenent_client.py` | Signed client for the 8 endpoints. |
+| `app/integrations/fake_tenent.py` | In-process Tenent that enforces the contract. |
+| `app/integrations/places.py` | Place Details Enterprise phone lookup, capped at 30 a day locally, number kept in memory only. |
+| `app/privacy.py` | E.164 normalisation, `phone_hash`, `mask`. |
+| `app/store.py` | `JsonStore` (`runtime/`) and `SupabaseStore` (PostgREST: insert, select, update only). `open_store()` picks one automatically. |
+| `app/runner/policy.py` | IST window, holidays (`holidays.txt`), 3 attempts per 30 days, 1 onboarding call per lead per day, retry times, "call after 6". |
+| `app/runner/refresh.py`, `app/runner/onboarding.py` | One call end to end, including routing to the Tenent endpoints. |
+| `app/transports/base.py`, `voice_sim.py` | Scripted owner (with optional repeat on "sorry") and the voice owner (TTS → Whisper). |
+| `app/web.py`, `app/static/console.html` | M4 console at `uvicorn app.web:app --port 8765`. |
+| `app/demo.py` | Demo listing, lead and owner scripts. |
+| `scripts/run_scheduler.py` | `--fake-tenent [--voice]`, `--dry-run`, `--loop`. |
+| `scripts/preflight_check.py` | Also checks the six tables, the signed Tenent API, the pepper and Places key, and whether the auditor can tell right from wrong. |
+| `migrations/002_onboarding.sql` | `automation_onboarding_jobs` and `automation_onboarding_call_logs`. CREATE-only. |
+| `docs/TENENT-CONTRACT.md` | The exact API for the Tenent session, with signature test values and a TypeScript verifier. |
+| `tests/` | `test_refresh_personas.py`, `test_onboarding_personas.py`, `test_integrations.py`, `test_web.py`, `fakes.py`, plus the earlier tests. |
 
-### Tenent (read only, never modified)
+Tenent files this depends on, read only and never modified: `src/lib/listing-service.ts`, `src/lib/tg/bot.ts`, `supabase/seed.sql` (hostel `form_schema`), `docs/AUTOCALLER-BRIEF.md`, `docs/DATA-SOURCING.md`.
 
-| File | What it provides |
-|---|---|
-| `supabase/migrations/001_initial_schema.sql` | `listings`, `listing_variants` (`stock_count`, `meta.total_beds`), `profiles` (`phone`, `telegram_chat_id`), and the `trg_variants_sync` trigger. |
-| `supabase/migrations/005_admin_rpcs.sql` | `admin_confirm_listing(p_id)`, which refreshes `last_confirmed_at` and `expires_at`. |
-| `src/lib/listing-service.ts` | `applyOwnerAction('set_stock' or 'confirm')`, which calls `tryRebuild()` (R2 snapshot) and `fireBedAlerts()`. |
-| `src/lib/snapshot.ts` | Uses the `build_snapshot` RPC and writes the snapshot to R2. This runs in Astro, not SQL. |
+## 4. What changed (this session, 2026-12-10)
 
-## 4. What changed
+- Built everything in the M2b, M3, M3b and M4 rows above.
+- The refresh greeting now discloses "automated call" and "call is recorded".
+- **Rules still work when every LLM is down.** Before this fix, an LLM failure threw away the rule matches. Calls without an auditor go to review.
+- The auditor checks each claim separately, and any single mismatch caps its confidence at 0.3. Zero is written as "full (0 beds free)".
+- Whisper receives the caller's question as context. Invented output is discarded. The Telugu and Hindi spellings seen on real audio were added.
 
-### Committed and pushed (`9fc34af`)
-
-- Scaffold, `.env.example` and `.gitignore` (which excludes `.env`, `.venv/` and `runtime/`).
-- The LLM, STT and TTS routers, the preflight script, the migration and 11 unit tests.
-
-### Uncommitted (this session, after the push)
-
-- `numbers.py`, `conversation.py`, `self_test_call.py`, and `test_numbers.py` plus
-  `test_conversation.py` (14 new tests).
-- `stt_router.py`: added `decode_audio_16k()`. Local transcription now uses it, with `beam_size=5`.
-- `config.py` and `.env.example`: the local Whisper default is now `large-v3-turbo`.
-- `README.md`: status table and a self-test section.
-- `handoff.md`: this file.
-- `faster-whisper` is installed in `.venv`. It is optional and listed as a comment in `requirements.txt`.
-
-Design decisions made:
-- **The caller speaks fixed templates only.** It never improvises.
-- **Rules first, LLM second.** Number words are normalised before the LLM sees
-  them. Rules decide busy and opt-out. An unambiguous `rule_extract` match fills
-  gaps in the LLM's answer and wins when the two disagree, and both cases are
-  logged in `outcome.notes`.
-- **Capacity comes from `listing_variants.meta.total_beds`.** No new column.
-- **Writes to Tenent (M3) go through a new authenticated Tenent endpoint** that
-  calls `applyOwnerAction`. The snapshot and student alerts live in Astro code, so
-  Python must not re-implement them.
+Decisions (also in `docs/TENENT-CONTRACT.md`):
+- The signature covers the path **with** the query string.
+- Every POST carries `idempotency_key`.
+- The caller writes its own review row; Tenent `/review` only sends the Telegram message.
+- `/onboard` is sent whenever the owner consented and confirmed the read-back, even if a check flagged something. The listing is pending anyway, and `validation_report.passed` and `flags` show the admin what to check.
+- All onboarding calls are logged in `automation_onboarding_call_logs`, including the ones that create a listing.
+- Refresh job rows store `sha256:<hash>` in the `phone` column, so no raw number is kept.
 
 ## 5. What failed and why
 
-Each item ends with **DO NOT REPEAT**: what to avoid next time.
+Each item ends with **DO NOT REPEAT**: what to avoid next time. Items 1–12 are from the earlier sessions.
 
-1. **Databricks MCP setup.** My first command, which read `~/.databrickscfg`, was
-   rejected by the user, and the topic was dropped.
-   **DO NOT REPEAT:** don't read credential files like `~/.databrickscfg`, and
-   don't resume Databricks unless the user asks again.
-
-2. **First push used the wrong git identity.** It used the global `mahi-11111`.
-   The user wanted **Mahesh-1282**, so the commit was rewritten and force-pushed
-   (`3e2a80a` → `9fc34af`).
-   **DO NOT REPEAT:** always commit as repo-local `Mahesh-1282`. Check with
-   `git config user.name` and never change the global config.
-
-3. **One combined `git init && commit && push` command was rejected.** Split into
-   separate init/stage, commit and push steps, it was approved.
-   **DO NOT REPEAT:** run git steps separately so each can be reviewed.
-
-4. **Local `qwen2.5:7b` failed Tenglish extraction.** It returned `null` for "3
-   sharing full ayipoyindi" instead of 0. Small free models misread "full" and
-   Telugu number words.
-   **DO NOT REPEAT:** never rely on the LLM alone for numbers. Keep the
-   `numbers.py` rules in front of it.
-
-5. **`qwen2.5:1.5b` gave wrong answers and was twice as slow** as the 7b model.
+1. **Databricks MCP setup.** My command that read `~/.databrickscfg` was rejected.
+   **DO NOT REPEAT:** don't read credential files, and don't resume Databricks unless the user asks.
+2. **First push used the wrong git identity** (global `mahi-11111`).
+   **DO NOT REPEAT:** commit only as repo-local Mahesh-1282, check with `git config user.name`, and never touch the global config.
+3. **A combined `git init && commit && push` command was rejected.**
+   **DO NOT REPEAT:** run git steps one at a time.
+4. **Local `qwen2.5:7b` failed Tenglish extraction** on its own: "full" came back as null.
+   **DO NOT REPEAT:** keep the `numbers.py` rules in front of every LLM.
+5. **`qwen2.5:1.5b` gave wrong answers and was slower.**
    **DO NOT REPEAT:** don't use it.
-
-6. **Whisper `small` and `medium` produce garbage for Telugu.** Hindi and English
-   were fine with both; Telugu output was meaningless text.
-   **DO NOT REPEAT:** don't test Telugu speech-to-text below `large-v3-turbo`.
-   Use local `large-v3-turbo`, Groq `whisper-large-v3`, or Sarvam later.
-
-7. **faster-whisper crashed on audio input with PyAV 19.** Its built-in decoder
-   passes `metadata_errors`, which PyAV 19 removed, causing `TypeError: open()
-   got an unexpected keyword argument`.
-   **DO NOT REPEAT:** don't pass files or `BytesIO` to `WhisperModel.transcribe`.
-   Pass `decode_audio_16k(audio)`. Don't downgrade PyAV either; it isn't needed.
-
-8. **The Whisper `large-v3` (non-turbo, about 3 GB) download failed** with a
-   HuggingFace CDN error ("CAS Client Error"). It isn't needed, because turbo
-   works for Telugu.
-   **DO NOT REPEAT:** skip the `large-v3` download unless turbo proves
-   insufficient on real calls.
-
-9. **Normaliser double-replacement bug.** "full" became "0 (full)", then the
-   English pass replaced its "full" again, giving "0 (0 (full))". This garbled
-   text was also fed to the LLM. Next, a placeholder containing the letters
-   "FULL" got matched case-insensitively, causing the same problem.
-   **DO NOT REPEAT:** substitution placeholders must contain no letters. The
-   current one is `\x00\x01\x00`.
-
-10. **`ALTER TABLE listing_variants ADD max_capacity` from the spec is blocked by
-    org policy.** No DROP, DELETE, ALTER, TRUNCATE, CREATE OR REPLACE TABLE,
-    INSERT OVERWRITE or RENAME TABLE may be generated.
-    **DO NOT REPEAT:** never write those statements or migrations for them.
-    Use `meta.total_beds` for capacity, and `revoked_at` instead of deletes.
-
-11. **The pasted spec assumed facts that turned out false.** It said Tenent is
-    Next.js, but it is Astro 5 on Cloudflare. It also implied the snapshot
-    rebuild can happen from SQL, but it happens in Astro code that writes to R2.
-    **DO NOT REPEAT:** trust what the Tenent repo shows over the spec.
-
-12. **First-time Whisper `large-v3-turbo` load took about 9.5 minutes,** mostly
-    the 1.6 GB download. It is now cached and loads in seconds.
+6. **Whisper small and medium produce garbage for Telugu.**
+   **DO NOT REPEAT:** don't test Telugu below `large-v3-turbo`.
+7. **faster-whisper crashed with PyAV 19** (`metadata_errors`).
+   **DO NOT REPEAT:** always pass `decode_audio_16k(audio)`, and don't downgrade PyAV.
+8. **The `large-v3` download failed** with an HF "CAS Client Error".
+   **DO NOT REPEAT:** skip it unless turbo proves insufficient.
+9. **The normaliser double-replaced "full"**, giving "0 (0 (full))".
+   **DO NOT REPEAT:** substitution placeholders must contain no letters.
+10. **The spec's `ALTER TABLE` is forbidden by policy.**
+    **DO NOT REPEAT:** never write those statements. Use `meta.total_beds`, new tables, and `revoked_at` instead of deletes.
+11. **The old spec assumed Next.js and SQL snapshot rebuilds.**
+    **DO NOT REPEAT:** trust the Tenent repo over any spec.
+12. **The first `large-v3-turbo` load took 9.5 minutes** (download).
     **DO NOT REPEAT:** don't delete `~/.cache/huggingface`.
+13. **An LLM outage silently dropped rule-extracted numbers** in `conversation._understand`. A text demo exposed it with Ollama stopped.
+    **DO NOT REPEAT:** a failing LLM must never disable the rule layer. `test_rules_still_work_when_every_llm_is_down` guards this.
+14. **The Layer-4 auditor rubber-stamped.** `qwen2.5:7b` listed a real mismatch but still scored it 0.8, which passes. It also called "full" ≠ "0".
+    **DO NOT REPEAT:** never trust a single LLM confidence number. Ask for each claim separately, let any `matches:false` fail the layer, and write zero as "full (0 beds free)". Preflight now checks that the auditor separates a right claim from a wrong one.
+15. **Whisper garbles one-word replies.** For example: "అవును" → "ఆను" or invented text in other scripts; "हाँ जी" → "हाजी"; "ठीक है" → "TK"; "बीस" → "बीस्ट"; "तीस" → "इस"; "छह हज़ार" → "चेह हजाएं".
+    - Long sentences come through almost perfectly. Adding answer examples to the Whisper prompt helped two words and hurt others.
+    - **DO NOT REPEAT:**
+      - don't put example answers in the Whisper prompt; pass only the caller's question;
+      - never act on invented text (`looks_hallucinated` discards it and the caller asks again);
+      - add each new misspelling to `numbers.py` only when its meaning is unambiguous (`साथ` → 7 only before हज़ार/सौ);
+      - "इस" for "तीस" can't be fixed safely, and the read-back catches it.
+    - The real fix is Groq `whisper-large-v3` (needs `GROQ_API_KEY`) or a dedicated Indic speech-to-text service later.
+16. **An LLM "no" at the first question ended onboarding as `wrong_number`** after garbled audio.
+    **DO NOT REPEAT:** an LLM guess alone may never end a call. Only a keyword "no" or a wrong-number phrase can (`llm_no_ok=False` at DISCLOSE and PERMISSION).
+17. **The free edge-tts service dropped a connection once** (`IncompleteAudio`, code 1006).
+    **DO NOT REPEAT:** keep the 3-try retry in `TTSRouter`. Don't treat one failure as an outage.
 
-### Known weak spots, not yet failures
+### Known weak spots
 
-- Whisper turbo heard Telugu "టూ" (two) as "తూ". That clause still worked only
-  because the LLM inferred it. Map "తూ" → 2 when it comes right before a sharing
-  word.
-- Whisper medium heard English "Three" as "Cree". The call still worked because
-  of the question context and the read-back.
+- One-word Hindi and Telugu number answers by voice (item 15). Real owners usually answer in sentences, which work well. Test with real people in M4.
+- The onboarding call is long, about 23 questions for 2 room types. Watch for drop-offs in M4 and M5. Amenities are already one list question rather than 10 yes/no questions.
+- The rent band of ₹2,000–25,000 is global. Per-area bands need data from Tenent.
 
 ## 6. Next steps
 
-1. **Commit and push** the uncommitted work as Mahesh-1282, as separate git steps.
-2. **User:** add free `NVIDIA_API_KEY` and `GROQ_API_KEY` to `.env`, then re-run
-   preflight. Groq gives cloud Whisper, so local downloads aren't needed.
-3. **User:** apply the migration in the Supabase SQL Editor and enable RLS on
-   the 4 tables.
-4. **M2b:** build `app/core/validator.py` with the 4 layers. Add
-   `tests/test_e2e_personas.py` with the 8 personas: happy English, Tenglish,
-   absurd "500 beds", unsure/driving, mid-call correction, drop before
-   read-back, 1→18 jump, opt-out.
-5. **Small fixes:**
-   - the "తూ" → 2 rule;
-   - make the preflight probe normalise its text first;
-   - add a local-Whisper speech-to-text check to preflight.
-6. **M3:**
-   - a Tenent internal endpoint that wraps `applyOwnerAction`, with a shared
-     secret;
-   - `integrations/tenent_db.py`;
-   - a 48-hour Telegram-first waterfall scheduler with an IST call window
-     (10:00–19:30);
-   - an opt-out check before every call.
+1. **Mahesh:**
+   - add free `GROQ_API_KEY` and `NVIDIA_API_KEY`, then run preflight. Groq Whisper should fix item 15.
+   - generate `CALLER_SHARED_SECRET` (`python -c "import secrets; print(secrets.token_hex(32))"`), put it in `.env`, and set it as a Tenent Cloudflare Secret;
+   - set a random `CALLER_PEPPER`;
+   - get `GOOGLE_MAPS_API_KEY` with the caps from DATA-SOURCING §1.4.
+2. **Mahesh:** apply caller `001` and `002` and Tenent `009` in the SQL Editor, then enable RLS on every new table.
+3. **Tenent session:** build `/api/internal/caller/*` exactly as in `docs/TENENT-CONTRACT.md`, the claim-link start parameter in the bot, and the leads tab. Then `run_scheduler.py --dry-run` must list due items, and preflight's "signed GET /amenities" must pass.
+4. **M3 done criterion:** a simulator call on a test listing changes `stock_count` on the live site and the student alert fires. Needs step 3, plus a `--listing` option on the scheduler to call one real test listing with a scripted owner.
+5. **M4:** Mahesh talks to the console in Telugu, Tenglish and English. Tune `numbers.py` and `lexicon.py` from the transcripts (`runtime/`).
+6. **M5:**
+   - an Exotel account and KYC, with Tenent registered on DLT as the Principal Entity;
+   - a 140-series number for onboarding and a 1600-series number for refresh;
+   - DND/NCPR scrubbing through the provider's API;
+   - then write `app/transports/exotel.py`.
+   - Test with Mahesh's own number, then 5 friendly owners, then 20 a day.

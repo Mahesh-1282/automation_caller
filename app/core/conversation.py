@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from app.core.llm_router import LLMError, LLMRouter
-from app.core.numbers import detect_intent_keywords, has_digits, normalize_numbers, rule_extract
+from app.core.numbers import detect_intent_keywords, fuzzy_yes_no, has_digits, normalize_numbers, rule_extract
 
 MAX_OWNER_TURNS = 10
 MAX_REASKS = 2
@@ -53,7 +53,7 @@ class CallContext:
 
 @dataclass
 class CallOutcome:
-    status: str = "in_progress"  # confirmed | unconfirmed | callback | opted_out
+    status: str = "in_progress"  # confirmed | unconfirmed | callback | opted_out | dropped
     counts: dict[str, int] = field(default_factory=dict)  # variant_id -> confirmed free beds
     readback_confirmed: bool = False
     transcript: list[dict] = field(default_factory=list)
@@ -64,7 +64,7 @@ class CallOutcome:
 # --------------------------------------------------------------------------- templates
 TEMPLATES = {
     "te-IN": {
-        "greet": "నమస్తే {owner} గారు, నేను Tenent పార్ట్నర్ డెస్క్ నుండి మాట్లాడుతున్నాను. "
+        "greet": "నమస్తే {owner} గారు, ఇది Tenent నుండి ఆటోమేటెడ్ కాల్, ఈ కాల్ రికార్డ్ అవుతోంది. "
                  "మీ {hostel} బెడ్ వివరాలు అప్డేట్ చేయడానికి ఒక్క నిమిషం మాట్లాడొచ్చా?",
         "ask": "ప్రస్తుతం {rooms} లో ఎన్ని బెడ్లు ఖాళీగా ఉన్నాయి?",
         "ask_missing": "మరి {rooms} లో ఎన్ని బెడ్లు ఖాళీగా ఉన్నాయి?",
@@ -82,7 +82,7 @@ TEMPLATES = {
                   "Single": "సింగిల్", "Dormitory": "డార్మిటరీ"},
     },
     "hi-IN": {
-        "greet": "नमस्ते {owner} जी, मैं Tenent पार्टनर डेस्क से बात कर रही हूँ। "
+        "greet": "नमस्ते {owner} जी, यह Tenent की ओर से एक ऑटोमेटेड कॉल है, और यह कॉल रिकॉर्ड हो रही है। "
                  "आपके {hostel} की बेड जानकारी अपडेट करने के लिए एक मिनट बात कर सकते हैं?",
         "ask": "अभी {rooms} में कितने बेड खाली हैं?",
         "ask_missing": "और {rooms} में कितने बेड खाली हैं?",
@@ -100,7 +100,7 @@ TEMPLATES = {
                   "Single": "सिंगल", "Dormitory": "डॉर्मिटरी"},
     },
     "en-IN": {
-        "greet": "Namaste {owner}, I'm calling from the Tenent Partner Desk. "
+        "greet": "Namaste {owner}, this is an automated call from Tenent, and this call is recorded. "
                  "Do you have a minute to update bed availability at {hostel}?",
         "ask": "How many beds are free right now in {rooms}?",
         "ask_missing": "And how many beds are free in {rooms}?",
@@ -179,7 +179,7 @@ class CallSession:
     # ---- understanding the owner
     async def _understand(self, raw: str, normalized: str) -> tuple[str, dict[str, int]]:
         """Returns (intent, counts) where intent in counts|yes|no|busy|opt_out|same_as_before|unclear."""
-        rule = detect_intent_keywords(raw)
+        rule = detect_intent_keywords(raw) or (fuzzy_yes_no(raw) if not has_digits(normalized) else None)
         if rule in ("opt_out", "busy"):
             return rule, {}
         if not has_digits(normalized) and rule in ("yes", "no"):
@@ -206,10 +206,11 @@ class CallSession:
         try:
             parsed, res = await self.llm.chat_json(
                 [{"role": "system", "content": system}, {"role": "user", "content": user}], max_tokens=200)
+            self.outcome.llm_calls.append({"provider": res.provider, "model": res.model, "latency_ms": res.latency_ms})
         except LLMError as exc:
-            self.outcome.notes.append(f"llm_failed: {exc}")
-            return (rule or "unclear"), {}
-        self.outcome.llm_calls.append({"provider": res.provider, "model": res.model, "latency_ms": res.latency_ms})
+            # No LLM answered: the deterministic rules below still work on their own.
+            self.outcome.notes.append(f"llm_failed: {str(exc)[:120]}")
+            parsed = {"intent": rule or "unclear", "counts": {}}
 
         counts: dict[str, int] = {}
         for vid, value in (parsed.get("counts") or {}).items():
@@ -304,6 +305,13 @@ class CallSession:
         if self._reasks > MAX_REASKS:
             return self._finish("unconfirmed", self.t["close_unconfirmed"])
         return self._say(self.t["sorry"] + question)
+
+    def hangup(self) -> None:
+        """The line dropped or the owner hung up. Nothing unconfirmed is ever kept."""
+        if self.state != State.DONE:
+            self.state = State.DONE
+            self.outcome.status = "dropped"
+            self.outcome.notes.append("hangup_before_done")
 
     @property
     def done(self) -> bool:

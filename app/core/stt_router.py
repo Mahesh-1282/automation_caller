@@ -34,6 +34,56 @@ class STTError(RuntimeError):
     pass
 
 
+# Scripts a reply may legitimately contain, per language (Latin + digits always allowed).
+_ALLOWED = {"te": r"\u0C00-\u0C7F", "hi": r"\u0900-\u097F", "en": ""}
+
+
+_QUESTION_WORDS = ("how many", "how much", "what is", "ఎన్ని", "ఎంత", "ఏమిటి", "कितना", "कितने", "कितनी", "क्या है")
+
+
+def echoes_prompt(text: str, prompt: str | None) -> bool:
+    """On unclear audio Whisper sometimes 'hears' the question it was given as context.
+    An echo repeats the question word ("कितना", "ఎన్ని", "how many") and most of the
+    question's words; a real answer reuses room words but not the question word."""
+    import difflib
+    import re
+
+    if not text or not prompt:
+        return False
+    low, plow = text.lower(), prompt.lower()
+    if not any(q in low and q in plow for q in _QUESTION_WORDS):
+        return False
+    words = [w for w in re.findall(r"\w+", low) if len(w) > 1]
+    pwords = re.findall(r"\w+", plow)
+    hits = sum(1 for w in words if difflib.get_close_matches(w, pwords, n=1, cutoff=0.75))
+    return bool(words) and hits / len(words) >= 0.5
+
+
+def _too_long_for_audio(text: str, audio: bytes) -> bool:
+    """Nobody says 25 words in one second: more than 5 words per second of audio is invented."""
+    if len(text.split()) < 8:
+        return False
+    try:
+        seconds = len(decode_audio_16k(audio)) / 16000
+    except Exception:
+        return False
+    return seconds > 0 and len(text.split()) / seconds > 5
+
+
+def looks_hallucinated(text: str, language: str | None) -> bool:
+    """Whisper invents text on short or unclear audio: other scripts (Cyrillic, CJK ...)
+    or a long run of nonsense. Such output must never be read as an owner's answer."""
+    import re
+
+    if not text:
+        return False
+    allowed = _ALLOWED.get(_lang_code(language) or "en", "")
+    foreign = re.findall(rf"[^\sA-Za-z0-9{allowed}.,;:!?'\"()\-₹%/।]", text)
+    if len(foreign) >= 2:
+        return True
+    return len(text.split()) > 40  # an owner's turn on this call is never a speech
+
+
 def decode_audio_16k(audio: bytes):
     """Decode any audio (mp3/wav/webm/ogg) to mono float32 16 kHz samples.
 
@@ -80,11 +130,13 @@ class STTRouter:
                 out.append(name)
         return out
 
-    async def _groq(self, audio: bytes, filename: str, language: str | None) -> STTResult:
+    async def _groq(self, audio: bytes, filename: str, language: str | None, prompt: str | None = None) -> STTResult:
         started = time.perf_counter()
         data = {"model": self.settings.groq_stt_model, "response_format": "json", "temperature": "0"}
         if language:
             data["language"] = language
+        if prompt:
+            data["prompt"] = prompt[-400:]
         client = self._client or httpx.AsyncClient()
         try:
             resp = await client.post(
@@ -102,7 +154,7 @@ class STTRouter:
         return STTResult(resp.json().get("text", "").strip(), "groq", self.settings.groq_stt_model,
                          int((time.perf_counter() - started) * 1000), language)
 
-    async def _local(self, audio: bytes, language: str | None) -> STTResult:
+    async def _local(self, audio: bytes, language: str | None, prompt: str | None = None) -> STTResult:
         from faster_whisper import WhisperModel
 
         started = time.perf_counter()
@@ -111,22 +163,31 @@ class STTRouter:
                 WhisperModel, self.settings.local_whisper_model, device="cpu", compute_type="int8")
 
         def run() -> str:
-            segments, _ = self._local_model.transcribe(decode_audio_16k(audio), language=language, beam_size=5)
+            segments, _ = self._local_model.transcribe(decode_audio_16k(audio), language=language, beam_size=5,
+                                                       initial_prompt=prompt[-400:] if prompt else None,
+                                                       vad_filter=True)
             return " ".join(s.text for s in segments).strip()
 
         text = await asyncio.to_thread(run)
         return STTResult(text, "local", f"faster-whisper/{self.settings.local_whisper_model}",
                          int((time.perf_counter() - started) * 1000), language)
 
-    async def transcribe(self, audio: bytes, filename: str = "audio.mp3", language: str | None = None) -> STTResult:
-        """language: BCP-47 like 'te-IN' or None to auto-detect."""
+    async def transcribe(self, audio: bytes, filename: str = "audio.mp3", language: str | None = None,
+                         prompt: str | None = None) -> STTResult:
+        """language: BCP-47 like 'te-IN' or None to auto-detect.
+
+        prompt: what the caller just asked. Whisper conditions on it, which matters most for the
+        short answers owners give ("అవును", "हाँ जी", "ठीक है" were garbled without it)."""
         code = _lang_code(language)
         errors = []
         for name in self.providers:
             try:
-                if name == "groq":
-                    return await self._groq(audio, filename, code)
-                return await self._local(audio, code)
+                res = await (self._groq(audio, filename, code, prompt) if name == "groq"
+                             else self._local(audio, code, prompt))
+                if (looks_hallucinated(res.text, language) or _too_long_for_audio(res.text, audio)
+                        or echoes_prompt(res.text, prompt)):
+                    res.text, res.model = "", res.model + " (discarded: invented text)"
+                return res
             except Exception as exc:  # try the next provider
                 errors.append(f"{name}: {exc}")
         raise STTError("No STT provider worked: " + ("; ".join(errors) or

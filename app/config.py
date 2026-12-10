@@ -55,6 +55,17 @@ class Settings:
 
     default_max_beds_per_variant: int = 25
 
+    # Tenent server-to-server API (docs/TENENT-CONTRACT.md)
+    tenent_base_url: str = "https://tenent.jntuhostelkhastalu.workers.dev"
+    caller_shared_secret: str = ""
+    caller_pepper: str = ""
+    # Just-in-time phone lookup for onboarding leads (Place Details Enterprise)
+    google_maps_api_key: str = ""
+    places_daily_cap: int = 30
+    # Where call state lives: "supabase" once migrations 001+002 are applied, else a local JSON file
+    store: str = "auto"
+    transport: str = "simulator"
+
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
         local = {k: v for k, v in dotenv_values(env_file or ROOT / ".env").items() if v}
@@ -95,6 +106,13 @@ class Settings:
             tenent_env_file=str(tenent_path),
             tenent_env_loaded=bool(tenent),
             default_max_beds_per_variant=int(get("DEFAULT_MAX_BEDS_PER_VARIANT", "25")),
+            tenent_base_url=get("TENENT_BASE_URL", "https://tenent.jntuhostelkhastalu.workers.dev").rstrip("/"),
+            caller_shared_secret=get("CALLER_SHARED_SECRET"),
+            caller_pepper=get("CALLER_PEPPER"),
+            google_maps_api_key=get("GOOGLE_MAPS_API_KEY"),
+            places_daily_cap=int(get("PLACES_DAILY_CAP", "30")),
+            store=get("CALLER_STORE", "auto").lower(),
+            transport=get("CALLER_TRANSPORT", "simulator").lower(),
         )
 
 

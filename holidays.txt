@@ -1,0 +1,3 @@
+# National/festival holidays when the caller must not dial, one YYYY-MM-DD per line.
+# 26 Jan, 15 Aug and 2 Oct are built in. Add the movable ones (Holi, Diwali, Eid,
+# Sankranti, Dussehra ...) from the official central government list each year.

@@ -1,94 +1,123 @@
 # automation_caller
 
-AI voice caller that keeps Tenent's bed vacancies fresh. Every 15 days, owners who
-ignored the Telegram "still correct?" alert get a short call in Telugu, Tenglish,
-Hindi or English. The caller asks how many beds are free per room type and reads
-the numbers back for confirmation. A 4-layer validator then decides whether to
-update Tenent or send the call to human review.
+An AI voice caller for the Tenent hostel marketplace. It runs two kinds of calls:
 
-Built only on free tools: NVIDIA NIM, Groq, Gemini and Ollama for the LLM,
-Groq Whisper or faster-whisper for speech-to-text, edge-tts for the voice. You
-can test without telephony in simulator mode and browser-mic mode. A real phone
-line (Exotel / Plivo / Twilio) is only needed for production. It costs about
-₹1–2 per minute and is not free in India.
+- **Refresh.** Every 15 days it calls owners who ignored the Telegram "still correct?" alert. It asks how many beds are free per room type, reads the numbers back, and updates Tenent only after a "yes" and four checks.
+- **Onboarding.** It calls PGs that are not on Tenent yet, found as Google Places leads. It collects everything a listing needs: rent, beds, free beds, food, amenities, deposit, gate time and three separate consents. Tenent then creates a *pending* listing, and the owner adds photos through a Telegram link.
+
+The caller speaks Telugu, Hindi and English, and owners can mix in English. It is built only on free tools:
+
+| Job | Tools |
+|---|---|
+| Understanding answers (LLM) | NVIDIA NIM, Groq, Gemini, Ollama |
+| Speech-to-text | Groq Whisper or faster-whisper |
+| Voice | edge-tts |
+
+Development costs ₹0, using the simulator and the browser mic. Real phone calls need a DLT-registered number from Exotel or Plivo, at about ₹1–2 per minute.
 
 ## Status
 
 | Milestone | What | State |
 |---|---|---|
-| 1 | Tenent discovery, LLM/STT/TTS routers, preflight, migration | **done** |
-| 2a | Conversation engine (te/hi/en) + rule-based number reading + voice self-test | **done** |
-| 2b | 4-layer validator + 8 persona tests | next |
-| 3 | Tenent write path, 15-day waterfall scheduler, Telegram fallback | |
-| 4 | Browser mic console (`/console`) | |
-| 5 | Telephony adapter + deploy docs | |
+| 1 | Tenent discovery, LLM/STT/TTS routers, preflight, migration 001 | done |
+| 2a | Refresh conversation (te/hi/en), rule-based number reading, voice self-test | done |
+| 2b | 4-layer validator and the 8 refresh personas | done |
+| 3 | Tenent client (HMAC, retries, idempotency), call rules, store, refresh runner, scheduler | done; waits for Tenent's endpoints |
+| 3b | Onboarding conversation, Places phone lookup, phone hashing, 8 onboarding personas, migration 002 | done; waits for Tenent's endpoints |
+| 4 | Browser mic console (`app/web.py`) | done |
+| 5 | Telephony (Exotel/Plivo) | blocked on DLT registration (see below) |
 
 ## Setup
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env        # add any free keys you have; all optional
-.venv/bin/python scripts/preflight_check.py
-.venv/bin/python -m pytest -q
+.venv/bin/pip install faster-whisper          # offline speech-to-text (Telugu needs large-v3-turbo)
+cp .env.example .env                           # add the free keys you have; all optional
+.venv/bin/python scripts/preflight_check.py    # tests every key, model, voice, table and the Tenent API
+.venv/bin/python -m pytest -q                  # offline, no keys needed
 ```
 
-### Talk to the caller (self-test)
+## Try it
 
 ```bash
-.venv/bin/pip install faster-whisper      # free offline speech-to-text
-.venv/bin/python scripts/self_test_call.py --text                 # logic only, seconds
-.venv/bin/python scripts/self_test_call.py --lang hi en --stt-model medium
+# 1. Whole pipeline, both call types, against a fake Tenent (scripted owner):
+.venv/bin/python scripts/run_scheduler.py --fake-tenent --lang te          # te | hi | en
+.venv/bin/python scripts/run_scheduler.py --fake-tenent --lang hi --voice  # real voice through Whisper
+
+# 2. Be the owner yourself, with your microphone:
+.venv/bin/uvicorn app.web:app --port 8765      # open http://localhost:8765
+
+# 3. Against the real Tenent, once its /api/internal/caller endpoints exist:
+.venv/bin/python scripts/run_scheduler.py --dry-run   # who is due, and is a call allowed now
 ```
 
-A scripted owner talks to the caller in Telugu, Hindi and English. The owner's
-lines are spoken with edge-tts and transcribed by Whisper before the caller hears
-them. Every turn and the stitched `call.mp3` are saved under `runtime/self_test/<lang>/`.
+Each `--fake-tenent` run writes into `runtime/demo/<time>/`:
+- the call logs;
+- what the fake Tenent ended up with: stock changes, the created pending listing, lead statuses;
+- with `--voice`, every turn as MP3, the whole call as `call.mp3`, and `stt.json` (what was said and what Whisper heard).
 
-How the caller understands owners:
-1. Spoken numbers in any script become digits (`రెండు`/`rendu`/`दो`/`two` → 2,
-   `ఫుల్`/`फुल`/`full` → 0). See `app/core/numbers.py`.
-2. Rules handle busy, opt-out and yes/no, and pick out clear "`<N> sharing … <count>`"
-   phrases.
-3. The LLM maps the remaining numbers to room types. Rule matches fill its gaps
-   and win when the two disagree.
-4. No number is accepted until it has been read back and the owner says yes.
+## How a call works
 
-Supabase and Telegram credentials are read from `../Tenent/.env` automatically
-(`TENENT_ENV_FILE`), so they are not duplicated here.
+```
+Tenent due list ─► call rules ─► call ─► 4-layer validator ─► Tenent endpoint
+                  (window,        │       readback · range ·     (/stock, /onboard,
+                   opt-out,       │       jump · auditor          /review, /lead-status,
+                   3 per 30 days) │                               /opt-out)
+                                  └─ owner text ─► rules first ─► LLM only for what is left
+```
 
-### Free keys worth adding
+- **The caller says only fixed sentences** written for each language. It never improvises.
+  - Its first sentence always says that this is an automated call and that it is recorded.
+- **Rules come first.** Spoken numbers in any script become digits: `రెండు`, `rendu`, `दो`, `two` → 2; `ఏడున్నర వేలు`, `साढ़े सात हज़ार`, `7.5k` → 7500; `full` → 0. Whisper's common misspellings are included. Keywords then decide yes, no, busy, opt-out, gender, meals, amenities and so on.
+  - The LLM is asked only when the rules find nothing.
+  - If every LLM is down, the rules still work, but nothing can be auto-applied: the auditor is missing, so the call goes to review.
+- **No number is accepted until it has been read back and the owner says yes.** If the owner says something is wrong, the caller asks only about that detail again and reads everything back again.
+- **The validator** (`app/core/validator.py`) has four layers:
+  1. read-back confirmed;
+  2. counts are 0..`meta.total_beds`, and rent is within ₹2,000–25,000;
+  3. no suspicious jump from the current count, and rent goes down as sharing goes up;
+  4. an independent LLM checks each claim against the transcript, and any single mismatch fails it.
+- **Call rules** (`app/runner/policy.py`):
+  - calls only 10:00–19:30 IST, Monday to Saturday, never on holidays (`holidays.txt`);
+  - at most 3 attempts per number in 30 days, and 1 onboarding call per lead per day;
+  - no answer: one retry after 24 hours, then the number is marked unreachable;
+  - "call me after 6" is scheduled for 6.
 
-- `NVIDIA_API_KEY` from https://build.nvidia.com. It is the primary LLM.
-- `GROQ_API_KEY` from https://console.groq.com. It enables speech-to-text
-  (Whisper) and is the second LLM.
-- `GEMINI_API_KEY` from https://aistudio.google.com/apikey. A further LLM
-  fallback.
+## Tenent integration
 
-All of these are rate-limited free tiers, suitable for development and low volume.
-
-### Database
-
-Run `migrations/001_automation_caller_tables.sql` in the Supabase SQL Editor.
-It adds four `automation_*` tables and does not change Tenent's tables. Then
-turn on RLS for those four tables in the dashboard. The caller never runs DDL
-and has no delete grant.
-
-## Tenent integration contract (from reading the Tenent repo)
+Python never writes listing stock itself. Tenent's Astro code (`applyOwnerAction` → `tryRebuild` + `fireBedAlerts`) owns the snapshot and the student alerts, so every change goes through signed endpoints. **[docs/TENENT-CONTRACT.md](docs/TENENT-CONTRACT.md)** is the exact contract, with signature test values and a reference verifier for the Worker. The Tenent session builds those endpoints.
 
 | Need | Tenent source |
 |---|---|
-| Rooms + free beds | `listing_variants.label`, `.stock_count`, `.meta.total_beds` |
-| Owner phone / Telegram | `listings.contact_phone`, `profiles.phone`, `profiles.telegram_chat_id` |
+| Rooms and free beds | `listing_variants.label`, `.stock_count`, `.meta.total_beds` |
 | Freshness | `listings.last_confirmed_at`, `.expires_at`, `categories.expiry_days` (15) |
-| "Still correct" | RPC `admin_confirm_listing(p_id)`. Sets `last_confirmed_at` and extends `expires_at`. |
-| Listing totals | trigger `trg_variants_sync` updates `listings.total_available_stock` |
-| Snapshot + student alerts | `applyOwnerAction()` in `src/lib/listing-service.ts` → `tryRebuild()` + `fireBedAlerts()` |
+| Snapshot and student alerts | `applyOwnerAction()` in `src/lib/listing-service.ts` |
+| Owner accounts | `src/lib/tg/bot.ts → onContact` (onboarding reuses it) |
+| Leads | `place_leads` (Tenent migration 009, see Tenent `docs/DATA-SOURCING.md`) |
 
-The snapshot is written to R2 by Tenent's Astro code, not by SQL. The same code
-also sends "a bed opened" alerts to students. For that reason the Milestone 3
-write path goes through a small authenticated endpoint in Tenent that calls
-`applyOwnerAction('set_stock' | 'confirm')`. The snapshot, alert and clamping
-rules then stay in one place, and Python does not re-implement them.
+## Database
 
-Layer-2 capacity bound: `meta.total_beds` per variant, otherwise
-`DEFAULT_MAX_BEDS_PER_VARIANT` (25).
+Run these in the Supabase SQL Editor, then enable RLS on each new table:
+- `migrations/001_automation_caller_tables.sql`: refresh jobs, logs, reviews and opt-outs;
+- `migrations/002_onboarding.sql`: onboarding jobs and logs.
+
+Both are CREATE-only and grant SELECT, INSERT and UPDATE, with no delete. Until they are applied, the caller keeps its state in `runtime/store.json` (`CALLER_STORE=auto`).
+
+## Privacy (DPDP Act 2023, Google Maps terms)
+
+- A phone fetched from Google is used for that one call and never stored. Logs keep `sha256(phone + CALLER_PEPPER)`.
+- Opt-out works instantly, at any point in a call. It is saved to `automation_opt_outs` and sent to Tenent.
+- Each consent (list publicly, 15-day calls, WhatsApp/SMS link) is recorded separately, with the transcript turn as evidence.
+
+## Before real calls (M5)
+
+Since TRAI's 2025 TCCCPR amendment, commercial calls cannot come from ordinary 10-digit numbers.
+
+| Call type | Kind of call | Number needed |
+|---|---|---|
+| Onboarding | Promotional | 140-series |
+| Refresh, to owners who consented | Service | 1600-series |
+
+Both numbers are registered on DLT through Exotel or Plivo, with Tenent registered as the Principal Entity. Never use a personal SIM. Numbers must also be scrubbed against DND/NCPR through the provider's API before each call.
+
+Until all of that exists, `run_scheduler.py` stops after `--dry-run` instead of dialling.
