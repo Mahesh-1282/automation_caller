@@ -336,8 +336,8 @@ async def check_auditor(s: Settings, report: Report) -> None:
           {"role": "owner", "text": "two sharing has 2 beds, three sharing is full"},
           {"role": "caller", "text": "Let me confirm: 2 Sharing AC: 2 beds free, 3 Sharing Non-AC: full. Is that correct?"},
           {"role": "owner", "text": "yes correct"}]
-    right, _ = await _audit(llm, tr, "- 2 Sharing AC: 2 beds free now\n- 3 Sharing Non-AC: full (0 beds free)", None)
-    wrong, info = await _audit(llm, tr, "- 2 Sharing AC: 5 beds free now\n- 3 Sharing Non-AC: full (0 beds free)", None)
+    right, _ = await _audit(llm, tr, "- 2 Sharing AC: 2 beds free now\n- 3 Sharing Non-AC: 0 beds free (full)", None)
+    wrong, info = await _audit(llm, tr, "- 2 Sharing AC: 5 beds free now\n- 3 Sharing Non-AC: 0 beds free (full)", None)
     ok = right is not None and wrong is not None and right >= 0.8 > wrong
     report.add("Validator", f"Layer-4 auditor ({info.get('provider')}/{info.get('model')})", "PASS" if ok else "WARN",
                f"right claim {right}, wrong claim {wrong}" + ("" if ok else " — auditor does not separate them"))

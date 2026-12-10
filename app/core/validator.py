@@ -39,7 +39,17 @@ class ValidationReport:
 
 
 def _transcript_text(transcript: list[dict]) -> str:
-    return "\n".join(f"{'AGENT' if t['role'] == 'caller' else 'OWNER'}: {t['text']}" for t in transcript)
+    """Owner lines are shown with numbers as digits ('0 (full)'), exactly as the rules read them,
+    plus the original words, so a small model does not have to translate Telugu/Hindi numbers."""
+    lines = []
+    for t in transcript:
+        if t["role"] == "caller":
+            lines.append(f"AGENT: {t['text']}")
+        elif t.get("normalized") and t["normalized"] != t["text"]:
+            lines.append(f"OWNER: {t['normalized']}   [said: {t['text']}]")
+        else:
+            lines.append(f"OWNER: {t['text']}")
+    return "\n".join(lines)
 
 
 async def _audit(llm, transcript: list[dict], claims: str, avoid: str | None) -> tuple[float | None, dict]:
@@ -48,8 +58,8 @@ async def _audit(llm, transcript: list[dict], claims: str, avoid: str | None) ->
         "(the owner may speak Telugu, Hindi, English or a mix; speech-to-text may contain small errors). "
         "Check EACH proposed line separately against what the owner said or confirmed when it was read back. "
         "'full' / 'no beds' means 0 free beds. "
-        'Return ONLY compact JSON: {"items": [{"item": "<first 3 words of the proposed line>", '
-        '"matches": true|false}], "confidence": number 0..1, "issues": [short strings]}. '
+        'Return ONLY JSON: {"items": [{"item": "<proposed line>", "matches": true|false}], '
+        '"confidence": number 0..1, "issues": [short strings]}. Judge the numbers and facts, not the wording. '
         "matches=false if the number differs from what the owner said, or the owner never said or confirmed it."
     )
     user = f"TRANSCRIPT:\n{_transcript_text(transcript)}\n\nPROPOSED:\n{claims}"
@@ -63,15 +73,47 @@ async def _audit(llm, transcript: list[dict], claims: str, avoid: str | None) ->
     except (TypeError, ValueError):
         return None, {"error": f"bad auditor reply: {str(parsed)[:200]}"}
     items = [i for i in (parsed.get("items") or []) if isinstance(i, dict)]
-    mismatches = [str(i.get("item"))[:80] for i in items if i.get("matches") is False]
+    mismatches = [str(i.get("item"))[:120] for i in items if i.get("matches") is False]
+    cleared = []
+    for item in mismatches:  # a second, focused look at each flagged line only
+        if await _confirm_line(llm, transcript, item, avoid):
+            cleared.append(item)
+    mismatches = [m for m in mismatches if m not in cleared]
     if mismatches:  # small models give a high score next to a mismatch they found; the mismatch wins
         conf = min(conf, 0.3)
+    elif cleared:
+        conf = max(conf, 0.85)
     return conf, {"provider": res.provider, "model": res.model, "issues": list(parsed.get("issues") or [])[:5],
-                  "mismatches": mismatches}
+                  "mismatches": mismatches, "cleared_on_recheck": cleared}
+
+
+async def _confirm_line(llm, transcript: list[dict], item: str, avoid: str | None) -> bool:
+    """Is this one statement exactly what the owner said or confirmed? If the model quotes the
+    owner's number, it must equal the claimed one."""
+    import re
+
+    system = ("You check ONE statement against a phone call transcript between an agent and a hostel owner. "
+              "'0 (full)' and 'full' mean 0. Return ONLY JSON: "
+              '{"owner_number": the number the owner said or confirmed for this item (integer) or null, '
+              '"statement_true": true|false}')
+    user = f"TRANSCRIPT:\n{_transcript_text(transcript)}\n\nSTATEMENT: {item}"
+    try:
+        parsed, _ = await llm.chat_json([{"role": "system", "content": system},
+                                         {"role": "user", "content": user}], max_tokens=120, avoid=avoid)
+    except LLMError:
+        return False
+    claim_nums = [int(x) for x in re.findall(r"(?<![\d.])\d+(?![\d.])", item.split(":", 1)[-1])]
+    if parsed.get("statement_true") is not True:
+        return False
+    try:
+        said = int(parsed["owner_number"]) if parsed.get("owner_number") is not None else None
+    except (TypeError, ValueError):
+        return False
+    return said is None or said in claim_nums  # a quoted number must be the claimed one
 
 
 def _beds(n) -> str:
-    return "full (0 beds free)" if n == 0 else f"{n} beds free now"
+    return "0 beds free (full)" if n == 0 else f"{n} beds free now"
 
 
 def _first_provider(outcome) -> str | None:

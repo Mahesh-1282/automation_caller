@@ -123,20 +123,24 @@ _AMOUNT_TOKEN = re.compile(
 def amounts(normalized: str) -> list[int]:
     """Money amounts in digit-normalised text: '7 thousand 5 hundred' / '7.5k' / '7 వేల 5 వందలు' -> [7500]."""
     found: list[int] = []
-    total, cur, open_ = 0.0, None, False
+    total, cur, open_, last_mult = 0.0, None, False, None
     for m in _AMOUNT_TOKEN.finditer(normalized):
         if m.group("num"):
             if cur is not None:  # two bare numbers in a row: the first was a complete amount
                 found.append(round(total + cur))
-                total = 0.0
+                total, last_mult = 0.0, None
             cur = float(m.group("num"))
             open_ = True
             continue
         mult = 100000 if m.group("lakh") else 1000 if m.group("th") else 100
         if mult == 1000 and m.group("th").lower() == "k" and cur is None:
             continue  # a stray "k" is not "one thousand"
+        if last_mult is not None and mult >= last_mult and total:
+            # "7500, 7500" said twice: a thousand after a thousand starts a new amount
+            found.append(round(total))
+            total = 0.0
         total += (cur if cur is not None else 1) * mult
-        cur, open_ = None, True
+        cur, open_, last_mult = None, True, mult
     if open_:
         found.append(round(total + (cur or 0)))
     return [a for a in found if a >= 0]

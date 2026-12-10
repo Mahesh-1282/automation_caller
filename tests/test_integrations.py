@@ -227,3 +227,30 @@ def test_second_miss_on_a_number_asks_for_english_digits():
     second = asyncio.run(s.handle("इस"))
     assert first.startswith("माफ़ कीजिए, ठीक से") and "अंग्रेज़ी" in second
     assert "कुल" in asyncio.run(s.handle("thirty")) or s.data.rooms[0].total_beds == 30
+
+
+def test_repeated_amount_is_not_added_up():
+    assert amounts(normalize_numbers("seven thousand five hundred, seven thousand five hundred", "en")) == [7500, 7500]
+    assert amounts(normalize_numbers("7.5 వేలు [said: ఏడున్నర వేలు]", "te")) == [7500, 7500]
+    assert amounts(normalize_numbers("one lakh twenty thousand", "en")) == [120000]
+
+
+def test_auditor_recheck_clears_false_alarm_but_not_a_wrong_number():
+    from app.core.llm_router import LLMResult
+    from app.core.validator import _audit
+
+    class Picky:
+        def __init__(self, recheck_number):
+            self.n = recheck_number
+
+        async def chat_json(self, messages, **kw):
+            if messages[0]["content"].startswith("You audit"):
+                return ({"items": [{"item": "3 Sharing: 0 beds free (full)", "matches": False}], "confidence": 0.9},
+                        LLMResult("{}", "p", "m", 1))
+            return {"owner_number": self.n, "statement_true": True}, LLMResult("{}", "p", "m", 1)
+
+    tr = [{"role": "owner", "text": "full"}]
+    ok, info = asyncio.run(_audit(Picky(0), tr, "- 3 Sharing: 0 beds free (full)", None))
+    assert ok >= 0.85 and info["cleared_on_recheck"]
+    bad, _ = asyncio.run(_audit(Picky(4), tr, "- 3 Sharing: 0 beds free (full)", None))
+    assert bad == 0.3  # the recheck quoted a different number: still a mismatch

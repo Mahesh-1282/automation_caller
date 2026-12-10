@@ -29,9 +29,11 @@ Constraints:
 | M3b onboarding conversation, Places lookup, phone hashing, 8 onboarding personas, migration 002 | ✅ built and tested against `fake_tenent`; ⏳ same wait |
 | M4 browser mic console (`app/web.py`) | ✅ works locally; WebM mic audio was checked through Whisper |
 | M5 telephony | ❌ blocked on Exotel/Plivo, DLT registration and 140/1600 numbers (see section 6) |
-| Tests | ✅ **88 pass** offline: `.venv/bin/python -m pytest -q` |
-| `run_scheduler.py --fake-tenent`, text, all 3 languages, real Ollama | ✅ refresh `auto_updated` and onboarding `onboarded` in te, hi and en |
-| `--voice` runs (edge-tts → Whisper large-v3-turbo) | Refresh passes in te and hi. Onboarding is the weak spot, because one-word answers get garbled by Whisper. See section 5, items 14–16. |
+| Tests | ✅ **93 pass** offline: `.venv/bin/python -m pytest -q` |
+| Preflight | ✅ **READY** (10 pass, 0 fail). Warnings: migrations not applied, `CALLER_PEPPER` not set, 17 of 71 variants lack `meta.total_beds`. Auditor check: right claim 1.0, wrong claim 0.3. |
+| `run_scheduler.py --fake-tenent`, text, all 3 languages, real Ollama auditor | ✅ te, hi, en: refresh `auto_updated`, onboarding `onboarded` (pending listing + claim link) |
+| `--voice` runs (edge-tts → Whisper large-v3-turbo on CPU) | ✅ **English: refresh and onboarding both pass.** Refresh in te and hi got the right numbers by voice. Onboarding in te and hi stops on one-word numbers Whisper cannot hear (section 5, item 15). |
+| Auditor accuracy (qwen2.5:7b, 8 right-and-wrong cases in en/te/hi plus onboarding) | ✅ 8/8 after the per-line recheck (item 14) |
 | Migrations 001 and 002 | ⏳ written, **not applied** (Mahesh runs them in the SQL Editor, then enables RLS) |
 | Keys | ❌ No NVIDIA, Groq or Gemini keys; only local Ollama `qwen2.5:7b`. ❌ No `CALLER_SHARED_SECRET`, `CALLER_PEPPER` or `GOOGLE_MAPS_API_KEY` yet. |
 
@@ -117,8 +119,17 @@ Each item ends with **DO NOT REPEAT**: what to avoid next time. Items 1–12 are
     **DO NOT REPEAT:** don't delete `~/.cache/huggingface`.
 13. **An LLM outage silently dropped rule-extracted numbers** in `conversation._understand`. A text demo exposed it with Ollama stopped.
     **DO NOT REPEAT:** a failing LLM must never disable the rule layer. `test_rules_still_work_when_every_llm_is_down` guards this.
-14. **The Layer-4 auditor rubber-stamped.** `qwen2.5:7b` listed a real mismatch but still scored it 0.8, which passes. It also called "full" ≠ "0".
-    **DO NOT REPEAT:** never trust a single LLM confidence number. Ask for each claim separately, let any `matches:false` fail the layer, and write zero as "full (0 beds free)". Preflight now checks that the auditor separates a right claim from a wrong one.
+14. **The Layer-4 auditor rubber-stamped, and then over-rejected.**
+    - First, `qwen2.5:7b` listed a real mismatch but still scored it 0.8, which passes.
+    - After switching to per-claim checks, it rejected correct Telugu and Hindi "full" claims.
+    - A "first 3 words" reply format made it worse, and the long onboarding reply was cut off at 500 tokens.
+    - **Fixed by:**
+      - each claim checked separately, where any `matches:false` caps confidence at 0.3;
+      - the auditor sees owner lines with digits plus the original words (`0 (full)   [said: ఫుల్]`);
+      - a focused recheck of each flagged line, which clears it only if the model says true and any number it quotes equals the claim;
+      - 1200 max tokens.
+    - Result: 8/8 on `runtime` probe cases.
+    - **DO NOT REPEAT:** don't trust a single LLM score, don't shorten the auditor's reply format, and keep wrong-claim detection 4/4 whenever you change it. Preflight checks right versus wrong on every run.
 15. **Whisper garbles one-word replies.** For example: "అవును" → "ఆను" or invented text in other scripts; "हाँ जी" → "हाजी"; "ठीक है" → "TK"; "बीस" → "बीस्ट"; "तीस" → "इस"; "छह हज़ार" → "चेह हजाएं".
     - Long sentences come through almost perfectly. Adding answer examples to the Whisper prompt helped two words and hurt others.
     - **DO NOT REPEAT:**
@@ -131,6 +142,10 @@ Each item ends with **DO NOT REPEAT**: what to avoid next time. Items 1–12 are
     **DO NOT REPEAT:** an LLM guess alone may never end a call. Only a keyword "no" or a wrong-number phrase can (`llm_no_ok=False` at DISCLOSE and PERMISSION).
 17. **The free edge-tts service dropped a connection once** (`IncompleteAudio`, code 1006).
     **DO NOT REPEAT:** keep the 3-try retry in `TTSRouter`. Don't treat one failure as an outage.
+18. **`amounts()` added up a repeated amount.** "7500 … 7500" gave 15000. The auditor's digits-plus-words lines exposed it.
+    **DO NOT REPEAT:** a multiplier as large as the previous one starts a new amount. `test_repeated_amount_is_not_added_up` guards this.
+19. **Whisper repeated the caller's question back as the "answer"** on unclear audio, and once invented 25 words for a one-second reply.
+    **DO NOT REPEAT:** keep `echoes_prompt` (question word plus mostly question words) and the more-than-5-words-per-second guard. Both make the caller ask again instead of using the text.
 
 ### Known weak spots
 

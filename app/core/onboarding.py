@@ -103,7 +103,7 @@ class OnboardingData:
     def claims_text(self) -> str:
         lines = [f"- gender: {self.gender}"]
         lines += [f"- {r.label}: rent {r.price}, total beds {r.total_beds}, "
-                  f"{'full (0 free beds)' if r.free_beds == 0 else f'free beds {r.free_beds}'}" for r in self.rooms]
+                  f"free beds {r.free_beds}{' (full)' if r.free_beds == 0 else ''}" for r in self.rooms]
         if self.deposit is not None:
             lines.append(f"- deposit: {self.deposit}")
         lines.append(f"- food: {'yes ' + ','.join(self.meals + self.food_type) if self.food_available else 'no'}")
