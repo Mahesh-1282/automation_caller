@@ -49,7 +49,11 @@ cp .env.example .env                           # add the free keys you have; all
 #    Press Start call. Hands-free mode works like a phone: the caller speaks, the mic
 #    opens, and your turn ends after ~1.3 s of quiet. Hold-to-talk and typing also work.
 
-# 3. Against the real Tenent, once its /api/internal/caller endpoints exist:
+# 3. 127 owner personas (busy, sold, off-topic, abuse, silence, ...) x English/Telugu, with timings:
+.venv/bin/python scripts/scenario_lab.py            # -> docs/SCENARIO-REPORT.md
+.venv/bin/python scripts/scenario_lab.py --speed    # + edge-tts / Whisper timings and the real-voice check
+
+# 4. Against the real Tenent, once its /api/internal/caller endpoints exist:
 .venv/bin/python scripts/run_scheduler.py --dry-run   # who is due, and is a call allowed now
 ```
 

@@ -100,6 +100,11 @@ def normalize_numbers(text: str, language: str = "en") -> str:
         # placeholder, so the English pass can't rewrite the "full" in "0 (full)" again
         out = _sub_words(out, {w: "\x00\x01\x00" for w in FULL_WORDS.get(code, [])})
         out = _sub_words(out, NUMBER_WORDS.get(code, {}))
+    # Owners switch language mid-call ("पांच हज़ार" on a Telugu call). Other languages' words in their own
+    # script can't be mistaken for anything else; their romanised forms can ("do" = 2 in Hindi), so skip those.
+    for code in [c for c in NUMBER_WORDS if c not in (lang, "en")]:
+        out = _sub_words(out, {w: "\x00\x01\x00" for w in FULL_WORDS.get(code, []) if not w.isascii()})
+        out = _sub_words(out, {w: v for w, v in NUMBER_WORDS[code].items() if not w.isascii()})
     # "साथ" (with) is how Whisper writes "सात" (7) before हज़ार / सौ
     out = re.sub(r"साथ(?=\s*(?:हज़ार|हजार|हजाए|सौ))", "7", out)
     # "साढ़े सात" / "saade 7" -> 7.5
@@ -196,7 +201,7 @@ def parse_phone_in(normalized: str) -> str | None:
 
 # Whisper spellings seen on real audio included (శేరిం, షేరింగు ...)
 _SHARING = r"(?:sharing|షేరింగ్|శేరింగ్|షేరింగు|శేరింగు|షేరింగ|శేరింగ|షేరిం|శేరిం|शेयरिंग|शेरिंग|शेअरिंग|शेयरिन्ग)"
-_CLAUSE_SPLIT = r"[,;!?।]|(?<!\d)\.|\band\b|\baur\b|\bbut\b|और|मगर|మరియు|మరయు|కానీ"
+_CLAUSE_SPLIT = rf"[,;!?।]|\.(?=\s|$)(?!\s*{_SHARING})|(?<!\d)\.|\band\b|\baur\b|\bbut\b|और|मगर|మరియు|మరయు|కానీ"
 
 
 def sharing_number(label: str) -> int | None:
@@ -221,16 +226,90 @@ def rule_extract(normalized: str, variants: list[tuple[str, str]]) -> dict[str, 
             by_num.setdefault(n, []).append(vid)
 
     found: dict[str, int] = {}
+    last_vid, correcting = None, False
     for clause in re.split(_CLAUSE_SPLIT, normalized, flags=re.IGNORECASE):
         refs = [(m, int(m.group(1))) for m in re.finditer(rf"(?<!\d)(\d+)\s*[.\-]?\s*{_SHARING}", clause, re.IGNORECASE)]
+        if not refs:
+            # "2 sharing 4, no wait, 5": a bare number right after a correction word fixes the room just named
+            plain = clause.replace("0 (full)", "0")
+            nums = list(re.finditer(r"(?<!\d)\d+(?!\d)", plain))
+            marker = _pattern_pos(plain, CORRECTION_WORDS)
+            # "no wait, 5" corrects; "5, 4 kaadu" ("not 4") negates the number before the marker: ignore that
+            if marker is not None and (not nums or marker < nums[0].start()):
+                correcting = True
+            if correcting and last_vid and len(nums) == 1 and (marker is None or marker < nums[0].start()):
+                found[last_vid] = int(nums[0].group())
+                correcting = False
+            continue
+        correcting = False
         if len(refs) != 1 or len(by_num.get(refs[0][1], [])) != 1:
+            last_vid = None
             continue
         m, num = refs[0]
+        last_vid = by_num[num][0]
         rest = clause[: m.start()] + " " + clause[m.end():]
         counts = re.findall(r"(?<!\d)\d+(?!\d)", rest)
         if len(counts) == 1:
-            found[by_num[num][0]] = int(counts[0])
+            found[last_vid] = int(counts[0])
     return found
+
+
+def _pattern_pos(text: str, words: list[str]) -> int | None:
+    """Where the first of `words` starts in text (word boundaries as in _contains), or None."""
+    low = text.lower()
+    hits = [m.start() for w in words
+            for m in [re.search(rf"(?<!{_WORD}){re.escape(w.lower())}(?!{_WORD})", low)] if m]
+    return min(hits) if hits else None
+
+
+CORRECTION_WORDS = ["no wait", "wait", "sorry", "i mean", "actually", "no no", "కాదు కాదు", "కాదు", "సారీ", "అంటే",
+                    "नहीं नहीं", "मतलब", "सॉरी"]
+
+
+NONE_WORDS = ["no", "none", "nil", "nothing", "లేవు", "లేదు", "కూడా లేవు", "నిల్", "नहीं", "नही", "कोई नहीं"]
+ALL_WORDS = ["everything", "all", "all rooms", "both", "every room", "అన్నీ", "అన్ని", "అన్నిట్లో", "రెండూ", "సబ్",
+             "सब", "सारे", "सभी", "दोनों", "sab"]
+EACH_WORDS = ["each", "in each", "both", "in both", "every room", "రెండిట్లో", "రెండింటిలో", "రెండింట్లో", "అన్నిట్లో",
+              "అన్నింటిలో", "రెండిటిలో", "दोनों में", "हर एक में", "सब में", "हर रूम में"]
+SAME_AS_BEFORE = ["same as before", "same as last time", "no change", "nothing changed", "no changes", "still the same",
+                  "same only", "rest same", "rest is same", "rest is the same", "others same", "same as earlier",
+                  "ముందు లాగే", "ముందులాగే", "అలాగే ఉంది", "ఏమీ మారలేదు", "మార్పు లేదు", "మిగతావి అలాగే", "పాతదే",
+                  "पहले जैसा", "पहले जैसे", "कोई बदलाव नहीं", "वैसा ही", "वही है", "बाकी वही", "बाकी सब वही"]
+DONT_KNOW = ["don't know", "do not know", "dont know", "no idea", "not sure", "can't say", "cannot say",
+             "manager knows", "తెలియదు", "తెలీదు", "ఐడియా లేదు", "చెప్పలేను", "पता नहीं", "मालूम नहीं", "नहीं पता",
+             "pata nahi", "teliyadu"]
+
+
+def rule_extract_zeros(normalized: str, variants: list[tuple[str, str]]) -> dict[str, int]:
+    """'3 sharing lo kooda levu' / '3 sharing none': a clause naming one room type with no number but a
+    'none' word means 0 free."""
+    by_num: dict[int, list[str]] = {}
+    for vid, label in variants:
+        n = sharing_number(label)
+        if n is not None:
+            by_num.setdefault(n, []).append(vid)
+    found: dict[str, int] = {}
+    for clause in re.split(_CLAUSE_SPLIT, normalized, flags=re.IGNORECASE):
+        refs = [int(m.group(1)) for m in re.finditer(rf"(?<!\d)(\d+)\s*[.\-]?\s*{_SHARING}", clause, re.IGNORECASE)]
+        if len(refs) != 1 or len(by_num.get(refs[0], [])) != 1:
+            continue
+        rest = re.sub(rf"(?<!\d)\d+\s*[.\-]?\s*{_SHARING}", " ", clause, flags=re.IGNORECASE)
+        if not re.search(r"\d", rest) and _contains(rest, NONE_WORDS):
+            found[by_num[refs[0]][0]] = 0
+    return found
+
+
+def rule_all_rooms(normalized: str, variant_ids: list[str]) -> dict[str, int]:
+    """No room type named at all: 'everything is full' -> all 0; '4 in each' -> all 4."""
+    if re.search(rf"(?<!\d)\d+\s*[.\-]?\s*{_SHARING}", normalized, re.IGNORECASE):
+        return {}
+    if "0 (full)" in normalized and _contains(normalized, ALL_WORDS + EACH_WORDS + ["no beds", "0 (full) free"]):
+        return {v: 0 for v in variant_ids}
+    nums = {int(x) for x in re.findall(r"(?<!\d)\d+(?!\d)", normalized.replace("0 (full)", ""))}
+    if len(nums) == 1 and _contains(normalized, EACH_WORDS):
+        n = nums.pop()
+        return {v: n for v in variant_ids}
+    return {}
 
 
 def has_digits(text: str) -> bool:
@@ -238,15 +317,18 @@ def has_digits(text: str) -> bool:
 
 
 _YES = ["yes", "yeah", "yep", "correct", "right", "ok", "okay", "sure", "haan", "ha", "avunu", "aunu", "sari",
+        "fine", "go ahead", "tell me", "carry on", "proceed", "continue", "please go on",
         "అవును", "కరెక్ట్", "కరెక్టే", "సరే", "ఓకే", "అవునండి", "చెప్పండి",
         "हाँ", "हां", "हा", "जी", "जी हाँ", "सही", "सही है", "ठीक है", "बिल्कुल", "बोलिए", "बताइए",
         # spellings Whisper produced for the words above on real audio
         "అవను", "అవునూ", "అవునా", "ఆను", "అవ్ను", "కరెక్ట", "చపపండి", "చ్పండి", "చెప్పండీ", "సరి", "ఓకె",
         "हाजी", "हांजी", "हाँजी", "हा जी", "ठीक", "ठीक हैं", "टीक है", "theek", "theek hai", "tk"]
-_NO = ["no", "nope", "wrong", "not correct", "nahi", "ledu", "kaadu",
-       "లేదు", "లేదండి", "కాదు", "కాదండి", "తప్పు", "నహీ", "नहीं", "नही", "गलत", "ग़लत"]
-_BUSY = ["busy", "later", "call back", "driving", "meeting", "బిజీ", "తర్వాత", "డ్రైవింగ్", "tarvata",
-         "बिज़ी", "बिजी", "बाद में", "baad mein", "ड्राइविंग"]
+_NO = ["no", "nope", "wrong", "not correct", "nahi", "ledu", "kaadu", "vaddu",
+       "లేదు", "లేదండి", "కాదు", "కాదండి", "తప్పు", "నహీ", "వద్దు", "వద్దండి", "వద్దులే", "నో",
+       "नहीं", "नही", "गलत", "ग़लत", "मत", "नहीं चाहिए"]
+_BUSY = ["busy", "later", "call back", "driving", "meeting", "don't disturb", "do not disturb", "not now",
+         "బిజీ", "తర్వాత", "డ్రైవింగ్", "tarvata", "డిస్టర్బ్ చేయకండి", "ఇప్పుడు కాదు",
+         "बिज़ी", "बिजी", "बाद में", "baad mein", "ड्राइविंग", "परेशान मत", "डिस्टर्ब मत", "अभी नहीं"]
 _OPT_OUT = ["don't call", "do not call", "stop calling", "never call", "call cheyyakandi", "call cheyakandi",
             "కాల్ చేయకండి", "కాల్ చెయ్యకండి", "ఫోన్ చేయకండి", "call mat karo", "कॉल मत करो",
             "कॉल मत कीजिए", "फोन मत करो", "फ़ोन मत करो", "दोबारा कॉल मत"]

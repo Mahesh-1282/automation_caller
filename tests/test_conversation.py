@@ -59,5 +59,5 @@ def test_opt_out_and_busy_end_the_call_without_llm():
 
 
 def test_gives_up_after_repeated_unclear_answers():
-    s, _ = run("en-IN", ["yes", "hmm", "what", "uh"])
+    s, _ = run("en-IN", ["yes", "hmm", "blah", "uh"])
     assert s.outcome.status == "unconfirmed" and s.done and s.outcome.counts == {}

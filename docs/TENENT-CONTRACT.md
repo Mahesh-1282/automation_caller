@@ -77,6 +77,13 @@ All paths are under `/api/internal/caller`. Every response is JSON.
 | `POST /opt-out` | `{idempotency_key, phone_e164, source:'call', reason}` | `{ok}` | Stops Telegram nudges for this owner, marks matching leads `opted_out`, and keeps the number on Tenent's own do-not-contact list. The caller has already written `automation_opt_outs` itself. |
 | `POST /review` | `{idempotency_key, call_log_id, listing_id, proposed_changes, flag_reasons}` | `{ok}` | Sends the owner the Telegram "Please confirm: 2-sharing 3 free, 3-sharing 0 free?" message with ✓ / ✗ buttons. **Decided here:** the caller inserts the `automation_call_reviews` row itself before posting, so **do not insert a second row**. On ✓, apply the change through `applyOwnerAction` and set that review's `status='owner_confirmed'`. |
 
+**Two `/review` reasons are not bed counts** (added after the scenario lab):
+
+- `flag_reasons: ["owner_says_closed"]`, `proposed_changes: {listing_closed: true, owner_said}`: the owner said the hostel is sold, closed or under renovation. **Never delist automatically.** Alert the admin; a person confirms and hides the listing.
+- `flag_reasons: ["wrong_number_on_listing"]`, `proposed_changes: {phone_wrong: true, owner_said}`: whoever answered said wrong number. Alert the admin to fix the listing's phone.
+
+Onboarding calls where the person says the PG is closed or sold are sent as `POST /lead-status` with `status: "wrong_number"` and a `note` containing `not_running` (no new status value is needed).
+
 The shape of `proposed_changes` is `{variant_id: {label, before, reported}}`.
 
 ## 4. The `/onboard` payload

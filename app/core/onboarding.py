@@ -21,6 +21,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 
+from app.core import interrupts
 from app.core import lexicon as lx
 from app.core.conversation import TEMPLATES as REFRESH_TEMPLATES
 from app.core.conversation import spoken_label
@@ -123,7 +124,7 @@ class OnboardingContext:
 @dataclass
 class OnboardingOutcome:
     status: str = "in_progress"  # completed | declined | opted_out | not_owner | wrong_number | already_listed |
-    #                              callback | dropped | unconfirmed
+    #                              callback | dropped | unconfirmed | not_running
     readback_confirmed: bool = False
     transcript: list[dict] = field(default_factory=list)
     llm_calls: list[dict] = field(default_factory=list)
@@ -338,11 +339,17 @@ class OnboardingSession:
         self._fixes = 0
         self._turns = 0
         self._last_question = ""
+        self._last_llm_intent: str | None = None
+        self._interrupts = 0
+        self._last_kind: str | None = None
+        self._streak = 0  # how many turns in a row the same interruption came up
+        self._waiting = False
         self._started = time.time()
 
     # ------------------------------------------------------------------ speaking
-    def _say(self, text: str) -> str:
-        self._last_question = text
+    def _say(self, text: str, is_question: bool = True) -> str:
+        if is_question:
+            self._last_question = text
         self.outcome.transcript.append({"role": "caller", "text": text, "state": self.step.value,
                                         "ts": round(time.time() - self._started, 2)})
         return text
@@ -408,9 +415,48 @@ class OnboardingSession:
         return self._ask(step, i)
 
     def _finish(self, status: str, key: str) -> str:
+        return self._finish_text(status, self.t[key] if key in self.t else REFRESH_TEMPLATES[self.ctx.language][key])
+
+    def _finish_text(self, status: str, text: str) -> str:
         self.step = Step.DONE
         self.outcome.status = status
-        return self._say(self.t[key] if key in self.t else REFRESH_TEMPLATES[self.ctx.language][key])
+        return self._say(text)
+
+    def _repeat_question(self, prefix: str = "") -> str:
+        """Ask the pending question again without counting it as a miss."""
+        question = self._question(self.step, self.room_idx)
+        text = self._say(prefix + question)
+        self._last_question = question  # the listener sees the question, not our answer in front of it
+        return text
+
+    def _interrupt(self, kind: str, extra: str | None) -> str | None:
+        self._streak = self._streak + 1 if self._last_kind == kind else 0
+        again = self._streak % 2 == 1  # alternate the wording: never the same line 3 times in a row
+        self._last_kind = kind
+        say = lambda k: interrupts.reply(k, self.ctx.language, "onboarding", again)  # noqa: E731
+        if kind == "hostile":
+            self.outcome.notes.append("hostile")
+            return self._finish_text("opted_out", say("hostile"))
+        if kind == "closed":
+            self.outcome.notes.append("not_running")
+            return self._finish_text("not_running", say("closed"))
+        if kind == "human":
+            self.outcome.notes.append("wants_human")
+            return self._finish_text("callback", say("human"))
+        self._interrupts += 1
+        if self._interrupts > interrupts.MAX_INTERRUPTS:
+            return self._finish("unconfirmed", "close_unconfirmed")
+        if kind == "language":
+            self.outcome.notes.append(f"language_switch:{self.ctx.language}->{extra}")
+            self.ctx.language = extra
+            self.t = T[extra]
+            return self._repeat_question(say("language"))
+        if kind == "wait":
+            self._waiting = True
+            return self._say(say("wait"), is_question=False)
+        if kind in ("repeat", "off_topic"):
+            return self._repeat_question(say(kind))
+        return None  # who / source / robot / cost / scam: answered together with the step's answer
 
     def _reask(self) -> str:
         key = (self.step, self.room_idx)
@@ -444,8 +490,10 @@ class OnboardingSession:
             spec = spec.replace("{keys}", ", ".join(self.amenity_keys))
         system = ("You are the listening module of a phone agent onboarding a PG/hostel in India. The owner may speak "
                   "Telugu, Hindi, English or a mix; number words were already turned into digits. Return ONLY JSON: "
-                  '{"intent": "answer"|"yes"|"no"|"busy"|"opt_out"|"unclear", ' + spec + "}. Never guess: use null "
-                  "when the owner did not clearly say it.")
+                  '{"intent": "answer"|"yes"|"no"|"busy"|"opt_out"|"question"|"off_topic"|"unclear", ' + spec +
+                  "}. Never guess: use null when the owner did not clearly say it. A question about the call or "
+                  "Tenent -> question. Talk unrelated to the PG (cricket, loans, jokes, personal questions) -> "
+                  "off_topic.")
         user = f'The agent asked: "{self._last_question}"\nThe owner replied: "{normalized}"'
         try:
             parsed, res = await self.llm.chat_json([{"role": "system", "content": system},
@@ -455,7 +503,8 @@ class OnboardingSession:
             return "unclear", None
         self.outcome.llm_calls.append({"provider": res.provider, "model": res.model, "latency_ms": res.latency_ms,
                                        "step": self.step.value})
-        return str(parsed.get("intent") or "unclear"), parsed.get("value")
+        self._last_llm_intent = str(parsed.get("intent") or "unclear")
+        return self._last_llm_intent, parsed.get("value")
 
     async def _value(self, raw: str, normalized: str, rule_value, kind: type):
         """Rule result if any, else the LLM's (validated to `kind`)."""
@@ -489,17 +538,53 @@ class OnboardingSession:
             return self._finish("opted_out", "opt_out")
         if lx.find_any(owner_text, lx.ALREADY_LISTED):
             return self._finish("already_listed", "close_already")
+        if self.step in (EARLY | {Step.DISCLOSE}) and lx.find_any(owner_text, lx.NOT_INTERESTED):
+            return self._finish("declined", "close_declined")
         if self.step in EARLY:
             if lx.find_any(owner_text, lx.WRONG_NUMBER):
                 return self._finish("wrong_number", "close_wrong")
             if intent == "busy":
                 return self._finish("callback", "busy")
+        if owner_text.strip() in ("", "..."):  # silence: ask again, never guess from nothing
+            self._last_kind = None
+            return self._reask()
+        info = None
+        last_kind, self._last_kind = self._last_kind, None
+        hit = interrupts.detect(owner_text, self.ctx.language, normalized=normalized,
+                                free_text=self.step in (Step.PG_NAME, Step.AREA, Step.NAME))
+        if hit:
+            self._last_kind = last_kind
+            self.outcome.transcript[-1]["interrupt"] = hit[0]
+            line = self._interrupt(*hit)
+            if line is not None:
+                return line
+            info = interrupts.reply(hit[0], self.ctx.language, "onboarding")
+        waiting, self._waiting = self._waiting, False
+
+        self._last_llm_intent = None
+        step_before = self.step
         handler = getattr(self, f"_on_{self.step.value.lower()}")
         reply = await handler(owner_text, normalized, intent)
         if reply is None:  # the step could not use the answer
             if intent == "busy":
                 return self._finish("callback", "busy")
+            if info or waiting:  # we answered their question / they were back from "wait": ask again, no miss
+                return self._repeat_question(info or "")
+            if self._last_llm_intent in ("question", "off_topic"):
+                self._interrupts += 1
+                if self._interrupts > interrupts.MAX_INTERRUPTS:
+                    return self._finish("unconfirmed", "close_unconfirmed")
+                self._streak = self._streak + 1 if last_kind == "off_topic" else 0
+                again = self._streak % 2 == 1
+                self._last_kind = "off_topic"
+                return self._repeat_question(interrupts.reply("off_topic", self.ctx.language, "onboarding", again))
             return self._reask()
+        if info and step_before in (Step.PG_NAME, Step.AREA, Step.NAME):
+            pass  # free-text answers keep the words; no need to prefix
+        elif info:  # "Yes, who is this?": answer the question, then carry on
+            reply = info + reply
+            self.outcome.transcript[-1]["text"] = reply
+            # _last_question stays the bare question for the listener
         return reply
 
     # ------------------------------------------------------------------ step handlers
@@ -635,8 +720,10 @@ class OnboardingSession:
 
     @staticmethod
     def _count(normalized: str) -> int | None:
-        from app.core.numbers import _SHARING
+        from app.core.numbers import _HUNDRED, _SHARING, _THOUSAND
         cleaned = re.sub(rf"(?<!\d)\d+\s*[.\-]?\s*{_SHARING}", " ", normalized, flags=re.IGNORECASE)
+        if re.search(rf"{_HUNDRED}|{_THOUSAND}", cleaned, re.IGNORECASE):  # "9 hundred 99" is 999, not 9
+            return parse_amount(cleaned)
         return first_int(cleaned)
 
     async def _on_room_total(self, raw, normalized, intent):

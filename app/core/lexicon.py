@@ -12,6 +12,9 @@ ALREADY_LISTED = ["already on tenent", "already listed", "already registered", "
                   "ఇప్పటికే", "already undi", "already unnam", "पहले से", "pehle se", "पहले ही"]
 WRONG_NUMBER = ["wrong number", "not a pg", "no pg", "not a hostel", "రాంగ్ నంబర్", "ఇది పీజీ కాదు", "పీజీ కాదు",
                 "गलत नंबर", "ग़लत नंबर", "यह पीजी नहीं", "पीजी नहीं है"]
+NOT_INTERESTED = ["not interested", "no interest", "don't want", "do not want", "no need", "not required",
+                  "ఇంట్రెస్ట్ లేదు", "ఆసక్తి లేదు", "అవసరం లేదు", "వద్దు", "వద్దండి", "interest ledu", "avasaram ledu",
+                  "दिलचस्पी नहीं", "इंटरेस्ट नहीं", "नहीं चाहिए", "ज़रूरत नहीं", "जरूरत नहीं", "interest nahi"]
 OWNER = ["owner", "ఓనర్", "యజమాని", "ఓనర్ని", "ఉనర్", "ఉనరని", "ఉనర్ని", "ఓనర్ నే", "मालिक", "ओनर", "malik", "maalik",
          "naane owner"]
 MANAGER = ["manager", "మేనేజర్", "मैनेजर", "incharge", "in charge", "ఇంచార్జ్", "इंचार्ज"]

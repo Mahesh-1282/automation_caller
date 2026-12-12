@@ -27,9 +27,11 @@ Constraints:
 | M2b 4-layer validator, 8 refresh personas | ✅ `tests/test_refresh_personas.py` |
 | M3 Tenent client (HMAC, retries, idempotency), call rules, store, refresh runner, scheduler | ✅ built and tested against `fake_tenent`; ⏳ waiting for Tenent's real endpoints |
 | M3b onboarding conversation, Places lookup, phone hashing, 8 onboarding personas, migration 002 | ✅ built and tested against `fake_tenent`; ⏳ same wait |
-| M4 browser mic console (`app/web.py`) | ✅ works locally; WebM mic audio was checked through Whisper |
+| M4 browser mic console (`app/web.py`, `./scripts/console.sh`) | ✅ hands-free phone mode (press Start call, just talk; ends a turn after 1.3 s of quiet), hold-to-talk, typing. Follows a mid-call language switch. |
 | M5 telephony | ❌ blocked on Exotel/Plivo, DLT registration and 140/1600 numbers (see section 6) |
-| Tests | ✅ **93 pass** offline: `.venv/bin/python -m pytest -q` |
+| Tests | ✅ **172 pass** offline: `.venv/bin/python -m pytest -q` |
+| Scenario lab (`scripts/scenario_lab.py`, report in `docs/SCENARIO-REPORT.md`) | ✅ **253/253 calls correct**: 127 owner personas (normal, busy, opt-out, sold/closed, not owner, questions back, off-topic, abuse, silence, hang-ups, corrections, impossible numbers, language switch) × English/Telugu, real Ollama. 13/13 calling-rule checks. First pass was 210/229; every failure was fixed (section 5, items 20–27). |
+| Understanding over real voice (edge-tts → CPU Whisper → caller) | English 17/17 interruptions; Telugu 13/18 (was 5/18 before sound-alike matching); 54/54 normal answers never mistaken for an interruption. |
 | Preflight | ✅ **READY** (10 pass, 0 fail). Warnings: migrations not applied, `CALLER_PEPPER` not set, 17 of 71 variants lack `meta.total_beds`. Auditor check: right claim 1.0, wrong claim 0.3. |
 | `run_scheduler.py --fake-tenent`, text, all 3 languages, real Ollama auditor | ✅ te, hi, en: refresh `auto_updated`, onboarding `onboarded` (pending listing + claim link) |
 | `--voice` runs (edge-tts → Whisper large-v3-turbo on CPU) | ✅ **English: refresh and onboarding both pass.** Refresh in te and hi got the right numbers by voice. Onboarding in te and hi stops on one-word numbers Whisper cannot hear (section 5, item 15). |
@@ -147,8 +149,26 @@ Each item ends with **DO NOT REPEAT**: what to avoid next time. Items 1–12 are
 19. **Whisper repeated the caller's question back as the "answer"** on unclear audio, and once invented 25 words for a one-second reply.
     **DO NOT REPEAT:** keep `echoes_prompt` (question word plus mostly question words) and the more-than-5-words-per-second guard. Both make the caller ask again instead of using the text.
 
+20. **The caller only understood answers, not people.** "Who is this?", "are you a robot?", "we sold the hostel", "say that again", "wait", "speak Telugu", cricket, loans, abuse: all became "Sorry, I didn't catch that" until the call gave up.
+    **DO NOT REPEAT:** every owner turn goes through `app/core/interrupts.py` first. Replies are fixed lines followed by the pending question, never LLM text, so the caller cannot drift off-topic. New kinds need lines in all 3 languages.
+21. **Silence reached the LLM in onboarding.** It called "..." off-topic, looped, and once **invented amenities** (WiFi, parking, warden) from silence.
+    **DO NOT REPEAT:** silence ("" or "...") never goes to the LLM; it is a plain re-ask. `test_silence_never_reaches_the_llm_or_invents_answers` guards this.
+22. **"వద్దు" (don't want) was not a "no"**, so a refused public listing was asked again.
+    **DO NOT REPEAT:** consent answers must have Telugu and Hindi refusals in `_NO`.
+23. **"No change" was read as "no".** "Same as before" hit the yes/no shortcut before the LLM saw it.
+    **DO NOT REPEAT:** `SAME_AS_BEFORE`, `DONT_KNOW`, "all full / 4 in each" (`rule_all_rooms`) and "none" per room (`rule_extract_zeros`) run before yes/no.
+24. **"Two sharing four, no wait, five" became a "wait" interruption**, and the self-correction rule first read "ఐదు, నాలుగు కాదు" ("5, not 4") as a correction to 4.
+    **DO NOT REPEAT:** with numbers in the reply, wait/repeat are not interruptions (`detect(normalized=...)`). A correction word fixes the number *after* it; a number *before* a negation is ignored.
+25. **Hindi number words on a Telugu or English call were not converted** ("पांच हज़ार" became ₹1,000), and "nine hundred ninety nine" beds became 9.
+    **DO NOT REPEAT:** `normalize_numbers` applies other languages' native-script words (never their romanised forms: "do" is 2 in Hindi). Counts with hundred/thousand use `parse_amount`.
+26. **After small talk the LLM kept seeing "Sorry, I can only help…" as the question**, so "Fine, tell me" stayed off-topic until the call gave up.
+    **DO NOT REPEAT:** `_last_question` is the bare question, never our prefix (`_say_q`, `_repeat_question`). Re-asks after a side question use the short question, not the whole greeting.
+27. **Exact keywords miss Telugu as CPU Whisper spells it** (మీరు ఎవరు → మిరు యవరు, హాస్టల్ అమ్మేశాము → హాస్తల అమే సాము): 5/18 by voice.
+    **DO NOT REPEAT:** keep the consonant-skeleton sound-alike match (`interrupts.fuzzy_detect`): call-ending kinds need 0.9, short skeletons need 0.9, others 0.82. Always re-run the voice check (`scenario_lab.py --speed`) after changing keyword lists: normal answers must stay at 0 false alarms.
+
 ### Known weak spots
 
+- Telugu interruptions by CPU Whisper: 13/18. The 5 misses come back empty or unrecognisable, so the caller re-asks safely. Groq Whisper should fix most of them.
 - One-word Hindi and Telugu number answers by voice (item 15). Real owners usually answer in sentences, which work well. Test with real people in M4.
 - The onboarding call is long, about 23 questions for 2 room types. Watch for drop-offs in M4 and M5. Amenities are already one list question rather than 10 yes/no questions.
 - The rent band of ₹2,000–25,000 is global. Per-area bands need data from Tenent.
@@ -163,7 +183,7 @@ Each item ends with **DO NOT REPEAT**: what to avoid next time. Items 1–12 are
 2. **Mahesh:** apply caller `001` and `002` and Tenent `009` in the SQL Editor, then enable RLS on every new table.
 3. **Tenent session:** build `/api/internal/caller/*` exactly as in `docs/TENENT-CONTRACT.md`, the claim-link start parameter in the bot, and the leads tab. Then `run_scheduler.py --dry-run` must list due items, and preflight's "signed GET /amenities" must pass.
 4. **M3 done criterion:** a simulator call on a test listing changes `stock_count` on the live site and the student alert fires. Needs step 3, plus a `--listing` option on the scheduler to call one real test listing with a scripted owner.
-5. **M4:** Mahesh talks to the console in Telugu, Tenglish and English. Tune `numbers.py` and `lexicon.py` from the transcripts (`runtime/`).
+5. **M4:** Mahesh talks to the console (`./scripts/console.sh`) in Telugu, Tenglish and English, and re-runs `scripts/scenario_lab.py` after every rule change. Tune `numbers.py` and `lexicon.py` from the transcripts (`runtime/`).
 6. **M5:**
    - an Exotel account and KYC, with Tenent registered on DLT as the Principal Entity;
    - a 140-series number for onboarding and a 1600-series number for refresh;

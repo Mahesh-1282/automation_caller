@@ -29,9 +29,9 @@ from app.transports.base import run_call
 JOBS = "automation_onboarding_jobs"
 STATUS_TO_LEAD = {"declined": "declined", "not_owner": "not_owner", "wrong_number": "wrong_number",
                   "already_listed": "already_listed", "callback": "callback", "dropped": "no_answer",
-                  "unconfirmed": "callback"}
+                  "unconfirmed": "callback", "not_running": "wrong_number"}
 STATUS_TO_JOB = {"declined": "declined", "not_owner": "not_owner", "wrong_number": "wrong_number",
-                 "already_listed": "cancelled", "opted_out": "opted_out"}
+                 "already_listed": "cancelled", "opted_out": "opted_out", "not_running": "wrong_number"}
 
 
 def build_payload(lead: dict, session: OnboardingSession, phone: str, call_log_id: str, report) -> dict:
@@ -149,7 +149,9 @@ async def run_onboarding(lead: dict, *, owner, llm, tenent, store, settings, pla
         except TenentError as exc:
             result["flags"].append(f"tenent_opt_out_failed:{exc.status}")
     else:
-        decision = {"dropped": "dropped", "unconfirmed": "callback_requested", "callback": "callback_requested"}.get(
+        # "we closed / sold the PG" has no column value of its own: it is a lead that is not a running PG
+        decision = {"dropped": "dropped", "unconfirmed": "callback_requested", "callback": "callback_requested",
+                    "not_running": "wrong_number"}.get(
             outcome.status, outcome.status)
         nxt = None
         if outcome.status in ("callback", "dropped", "unconfirmed"):

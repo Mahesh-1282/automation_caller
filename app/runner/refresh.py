@@ -89,6 +89,13 @@ async def run_refresh(item: dict, *, owner, llm, tenent, store, settings, transp
         job_fields = {"status": "retry_scheduled" if nxt else "failed",
                       "next_attempt_at": (nxt or now).isoformat()}
         result["next_attempt_at"] = nxt.isoformat() if nxt else None
+    elif outcome.status in ("closed", "wrong_number"):
+        # "we sold / closed the hostel" or "wrong number": never change the listing automatically. A person checks.
+        decision = "flagged_for_review"
+        said = next((t["text"] for t in reversed(outcome.transcript) if t["role"] == "owner"), "")
+        log["extracted_payload"] = {"listing_closed": outcome.status == "closed",
+                                    "phone_wrong": outcome.status == "wrong_number", "owner_said": said[:300]}
+        result["flags"] = ["owner_says_closed" if outcome.status == "closed" else "wrong_number_on_listing"]
     else:
         counts = outcome.counts if outcome.status == "confirmed" else dict(session.draft)
         log["extracted_payload"] = _payload(ctx, counts)

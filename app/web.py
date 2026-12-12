@@ -105,7 +105,8 @@ async def turn(sid: str, audio: UploadFile | None = File(None), text: str | None
     entry = _sessions.get(sid)
     if not entry:
         raise HTTPException(404, "session expired; start a new call")
-    session, lang = entry["session"], entry["language"]
+    session = entry["session"]
+    lang = session.ctx.language  # the owner may have asked to switch language mid-call
     if session.done:
         raise HTTPException(409, "call already finished")
     stt_info = None
@@ -127,7 +128,8 @@ async def turn(sid: str, audio: UploadFile | None = File(None), text: str | None
     if not heard:
         heard = "..."
     caller_text = await session.handle(heard)
-    out = {"heard": heard, "stt": stt_info, "caller_text": caller_text, "audio": await _voice(caller_text, lang),
+    lang = session.ctx.language
+    out = {"heard": heard, "language": lang, "stt": stt_info, "caller_text": caller_text, "audio": await _voice(caller_text, lang),
            "done": session.done, "state": getattr(session, "step", getattr(session, "state", None)).value}
     if session.done:
         out["result"] = await _result(entry)
