@@ -63,7 +63,7 @@ Environment:
 | `app/runner/policy.py` | IST window, holidays (`holidays.txt`), 3 attempts per 30 days, 1 onboarding call per lead per day, retry times, "call after 6". |
 | `app/runner/refresh.py`, `app/runner/onboarding.py` | One call end to end, including routing to the Tenent endpoints. |
 | `app/transports/base.py`, `voice_sim.py` | Scripted owner (with optional repeat on "sorry") and the voice owner (TTS → Whisper). |
-| `app/web.py`, `app/static/console.html` | M4 console at `uvicorn app.web:app --port 8765`. |
+| `app/web.py`, `app/static/console.html`, `scripts/console.sh` | M4 console: `./scripts/console.sh` → http://localhost:8765. Hands-free phone mode (browser end-of-speech detection: 1.3 s quiet ends a turn, 9 s of nothing is sent as silence), hold-to-talk, or typing. Checked in Chrome with a fake mic in en/te/hi, including silence and hang-up. |
 | `app/demo.py` | Demo listing, lead and owner scripts. |
 | `scripts/run_scheduler.py` | `--fake-tenent [--voice]`, `--dry-run`, `--loop`. |
 | `scripts/preflight_check.py` | Also checks the six tables, the signed Tenent API, the pepper and Places key, and whether the auditor can tell right from wrong. |

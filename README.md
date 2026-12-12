@@ -44,8 +44,10 @@ cp .env.example .env                           # add the free keys you have; all
 .venv/bin/python scripts/run_scheduler.py --fake-tenent --lang te          # te | hi | en
 .venv/bin/python scripts/run_scheduler.py --fake-tenent --lang hi --voice  # real voice through Whisper
 
-# 2. Be the owner yourself, with your microphone:
-.venv/bin/uvicorn app.web:app --port 8765      # open http://localhost:8765
+# 2. Be the owner yourself, with your microphone (opens http://localhost:8765):
+./scripts/console.sh
+#    Press Start call. Hands-free mode works like a phone: the caller speaks, the mic
+#    opens, and your turn ends after ~1.3 s of quiet. Hold-to-talk and typing also work.
 
 # 3. Against the real Tenent, once its /api/internal/caller endpoints exist:
 .venv/bin/python scripts/run_scheduler.py --dry-run   # who is due, and is a call allowed now
