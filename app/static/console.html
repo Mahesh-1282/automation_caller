@@ -71,6 +71,7 @@
   li.caller .said { background: #fff; border: 1px solid var(--line); border-top-left-radius: 3px; }
   li.owner .said { background: var(--marigold); border-top-right-radius: 3px; }
   li.owner.silent .said { background: transparent; border: 1.5px dashed var(--line); color: var(--muted); }
+  li.owner.live .said { background: transparent; border: 1.5px dashed var(--marigold); }
   .meta { font-size: .85rem; color: var(--muted); margin-top: .25rem; }
   .empty { color: var(--muted); font-size: 1.1rem; max-width: 56ch; }
 
@@ -84,12 +85,19 @@
   details { font-size: .9rem; }
   details pre { background: #fff; border: 1px solid var(--line); padding: 1rem; border-radius: 8px; overflow: auto; max-height: 360px; }
   .error { color: var(--sindoor); font-weight: 600; }
-  @media (max-height: 860px) and (min-width: 761px) {
-    aside { gap: .8rem; padding-top: 1.5rem; }
-    h1 { font-size: 1.6rem; }
-    aside p { font-size: .92rem; }
-    .orb { width: 128px; height: 128px; font-size: 1rem; }
-    .orb-wrap { gap: .5rem; }
+  @media (max-height: 960px) and (min-width: 761px) {
+    aside { gap: .7rem; padding-top: 1.25rem; padding-bottom: 1rem; }
+    h1 { font-size: 1.5rem; margin-bottom: .3rem; }
+    aside p { font-size: .9rem; line-height: 1.35; }
+    legend { margin-bottom: .3rem; font-size: .92rem; }
+    .choice span { padding: .2rem .75rem; font-size: .92rem; }
+    .call-btn { padding: .6rem 1rem; }
+    .orb { width: 112px; height: 112px; font-size: .95rem; padding: .6rem; }
+    .orb-wrap { gap: .45rem; }
+    .hint { min-height: 0; font-size: .88rem; }
+  }
+  @media (max-height: 760px) and (min-width: 761px) {
+    aside > div > p { display: none; }
   }
   @media (max-width: 760px) {
     main { grid-template-columns: 1fr; }
@@ -116,6 +124,11 @@
       <label class="choice"><input type="radio" name="lang" value="hi-IN"><span>हिन्दी</span></label>
       <label class="choice"><input type="radio" name="lang" value="en-IN"><span>English</span></label>
     </fieldset>
+    <fieldset id="setup-ears">
+      <legend>How the caller hears you</legend>
+      <label class="choice"><input type="radio" name="ears" value="chrome" checked><span>Chrome speech, fastest</span></label>
+      <label class="choice"><input type="radio" name="ears" value="whisper"><span>Whisper on this computer</span></label>
+    </fieldset>
     <fieldset>
       <legend>How you answer</legend>
       <label class="choice"><input type="radio" name="mode" value="auto" checked><span>Hands-free, like a phone</span></label>
@@ -124,7 +137,7 @@
     <button class="call-btn" id="call">Start call</button>
     <div class="orb-wrap">
       <button class="orb" id="orb" disabled data-state="idle">Press Start call</button>
-      <div class="hint" id="hint">Use headphones if you can, so the mic doesn't hear the caller.</div>
+      <div class="hint" id="hint">Use Chrome. Headphones help, so the mic doesn't hear the caller.</div>
       <form class="typed" id="typed">
         <input type="text" id="text" placeholder="…or type the owner's reply" disabled aria-label="Type the owner's reply">
         <button type="submit" id="send" disabled>Send</button>
@@ -143,20 +156,30 @@
 const $ = (id) => document.getElementById(id);
 const orb = $("orb");
 const player = new Audio();
-let sid = null, live = false, busy = false;
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let sid = null, live = false, busy = false, callLang = "te-IN";
 let stream = null, actx = null, analyser = null, buf = null;
 let recorder = null, chunks = [], vad = null, clockTimer = null, startedAt = 0;
+let rec = null, recDone = null, liveLine = null;
 
-// tuning for end-of-speech detection
-const SILENCE_END_MS = 1300;   // this much quiet after speech ends your turn
+// end-of-turn tuning
+const SILENCE_END_MS = 900;    // Whisper mode: this much quiet after speech ends your turn
+const CHROME_END_MS = 700;     // Chrome mode: no new words for this long after a final result
+const CHROME_INTERIM_MS = 1100;// ... or after words that Chrome hasn't finalised yet
 const NO_SPEECH_MS = 9000;     // nothing said for this long counts as silence
 const MAX_TURN_MS = 30000;
 
 const mode = () => document.querySelector("input[name=mode]:checked").value;
+const ears = () => (SR ? document.querySelector("input[name=ears]:checked").value : "whisper");
+if (!SR) {
+  document.querySelector("input[name=ears][value=chrome]").disabled = true;
+  document.querySelector("input[name=ears][value=whisper]").checked = true;
+}
 
 fetch("/api/health").then(r => r.json()).then(h => {
-  const ears = h.stt.map(s => s === "local" ? `Whisper ${h.local_whisper_model} on this computer` : s === "groq" ? "Groq Whisper" : s);
-  $("providers").textContent = `Hearing: ${ears.join(", ") || "none, type instead"}. Understanding: ${h.llm[0] || "rules only"}.`;
+  const names = { groq: "Groq Whisper", mlx: "Whisper on the Mac GPU", local: `Whisper ${h.local_whisper_model} on the CPU` };
+  const whisper = h.stt.map(s => names[s] || s).join(", ") || "none";
+  $("providers").textContent = `Whisper mode uses: ${whisper}. Understanding: rules first, then ${h.llm[0] || "no LLM"}.`;
 }).catch(() => { $("providers").innerHTML = `<span class="error">The console server isn't answering.</span>`; });
 
 function setOrb(state, label, hint) {
@@ -177,9 +200,15 @@ function addLine(role, text, meta, silent) {
   if (meta) li.querySelector(".meta").textContent = meta;
   list.appendChild(li);
   li.scrollIntoView({ behavior: "smooth", block: "end" });
+  return li;
 }
+function showLive(text) {   // what Chrome hears, while you are still talking
+  if (!liveLine) { liveLine = addLine("owner", text, "Hearing…"); liveLine.classList.add("live"); }
+  else { liveLine.querySelector(".said").textContent = text; liveLine.scrollIntoView({ block: "end" }); }
+}
+function dropLive() { liveLine?.remove(); liveLine = null; }
 
-/* ---------- microphone ---------- */
+/* ---------- microphone (level meter + Whisper recordings) ---------- */
 async function openMic() {
   if (stream) return;
   stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -190,13 +219,14 @@ async function openMic() {
   buf = new Float32Array(analyser.fftSize);
 }
 function closeMic() {
-  stopVad();
+  stopVad(); stopChrome(true);
   if (recorder && recorder.state !== "inactive") { recorder.onstop = null; recorder.stop(); }
   recorder = null;
   stream?.getTracks().forEach(t => t.stop()); stream = null;
   actx?.close(); actx = null; analyser = null;
 }
 function level() {
+  if (!analyser) return 0;
   analyser.getFloatTimeDomainData(buf);
   let s = 0; for (const v of buf) s += v * v;
   return Math.sqrt(s / buf.length);
@@ -219,26 +249,88 @@ function sendAudio(blob, type) {
   f.append("audio", blob, "owner." + (type.includes("mp4") ? "mp4" : type.includes("ogg") ? "ogg" : "webm"));
   sendTurn(f);
 }
+function sendText(text, heardBy) {
+  const f = new FormData();
+  f.append("text", text);
+  if (heardBy) f.append("heard_by", heardBy);
+  sendTurn(f, text === "...");
+}
 
-/* hands-free: open the mic, wait for speech, end the turn after a pause */
-function listen() {
+/* ---------- Chrome speech: words appear as you speak, done ~0.7 s after you stop ---------- */
+function listenChrome(manual) {
+  if (!live || busy || rec) return;
+  const r = new SR();
+  r.lang = callLang; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
+  rec = r;
+  let finals = "", interim = "", lastChange = performance.now(), finished = false;
+  const t0 = performance.now();
+  const finish = (text) => {
+    if (finished) return;
+    finished = true; stopVad(); dropLive();
+    rec = null; recDone = null;
+    try { r.onend = null; r.abort(); } catch (e) {}
+    if (!live) return;
+    sendText(text || "...", text ? "chrome" : null);
+  };
+  recDone = () => finish((finals + " " + interim).trim());
+  r.onresult = (e) => {
+    finals = ""; interim = "";
+    for (const res of e.results) (res.isFinal ? (finals += res[0].transcript + " ") : (interim += res[0].transcript));
+    const text = (finals + " " + interim).trim();
+    if (text) { lastChange = performance.now(); showLive(text); if (orb.dataset.state !== "hearing") setOrb("hearing", manual ? "Listening… let go when done" : "Hearing you…"); }
+  };
+  r.onerror = (e) => {
+    if (e.error === "no-speech" || e.error === "aborted") return;   // onend restarts it
+    finished = true; stopVad(); dropLive(); rec = null;
+    const why = e.error === "network" ? "Chrome's speech service can't be reached" : e.error === "not-allowed" || e.error === "service-not-allowed" ? "Chrome speech isn't allowed here" : `Chrome speech failed (${e.error})`;
+    $("hint").innerHTML = `<span class="error">${why}. Switched to Whisper on this computer.</span>`;
+    document.querySelector("input[name=ears][value=whisper]").checked = true;
+    setTimeout(yourTurn, 300);
+  };
+  r.onend = () => {   // Chrome stops on its own after a pause or ~60 s: keep listening until the turn is over
+    if (finished || !live) return;
+    if (manual && !holding) { recDone?.(); return; }
+    try { r.start(); } catch (e) { recDone?.(); }
+  };
+  try { r.start(); } catch (e) { rec = null; return; }
+  if (manual) { setOrb("hearing", "Listening… let go when done"); }
+  else setOrb("listening", "Your turn. Speak now", "Just answer. Your words appear as you speak; the caller replies when you pause. Tap the circle or press space to send right away.");
+  vad = setInterval(() => {
+    orb.style.setProperty("--lvl", Math.min(1, level() * 12).toFixed(3));
+    if (manual) return;
+    const now = performance.now(), text = (finals + " " + interim).trim();
+    if (text && now - lastChange > (interim.trim() ? CHROME_INTERIM_MS : CHROME_END_MS)) finish(text);
+    else if (!text && now - t0 > NO_SPEECH_MS) finish("");
+    else if (now - t0 > MAX_TURN_MS) finish(text);
+  }, 80);
+}
+function stopChrome(discard) {
+  if (!rec) return;
+  const r = rec; rec = null; recDone = null;
+  try { r.onend = null; r.onresult = null; r.onerror = null; r.abort(); } catch (e) {}
+  if (discard) dropLive();
+}
+
+/* ---------- Whisper mode: record, find the end of speech, send the audio ---------- */
+function listenWhisper() {
   if (!live || busy || !stream || recorder) return;
   let silent = false;
   beginRecording((blob, type) => {
     if (!live) return;
-    if (silent) { const f = new FormData(); f.append("text", "..."); sendTurn(f, true); }
+    if (silent) sendText("...");
     else sendAudio(blob, type);
   });
   setOrb("listening", "Your turn. Speak now", "Answer out loud. Tap the circle or press space if you've finished and it hasn't noticed.");
   const t0 = performance.now();
-  let last = t0, calib = [], noise = 0.01, speechMs = 0, quietMs = 0, heard = false;
+  let last = t0, noise = null, speechMs = 0, quietMs = 0, heard = false;
   vad = setInterval(() => {
     const now = performance.now(), dt = now - last; last = now;
     const l = level();
     orb.style.setProperty("--lvl", Math.min(1, l * 12).toFixed(3));
-    if (now - t0 < 350) { calib.push(l); noise = Math.min(0.03, Math.max(0.006, calib.reduce((a, b) => a + b, 0) / calib.length)); return; }
-    const loud = l > Math.max(0.018, noise * 2.8);
-    if (loud) { speechMs += dt; quietMs = 0; if (!heard && speechMs > 220) { heard = true; setOrb("hearing", "Hearing you…"); } }
+    if (noise === null) noise = l;
+    const loud = l > Math.max(0.008, noise * 2.5);
+    if (!loud) noise = noise * 0.95 + l * 0.05;               // the room's own hum, learnt as we go
+    if (loud) { speechMs += dt; quietMs = 0; if (!heard && speechMs > 180) { heard = true; setOrb("hearing", "Hearing you…"); } }
     else { quietMs += dt; if (!heard) speechMs = Math.max(0, speechMs - dt); }
     if (heard && quietMs > SILENCE_END_MS) endTurn();
     else if (!heard && now - t0 > NO_SPEECH_MS) { silent = true; endTurn(); }
@@ -246,30 +338,39 @@ function listen() {
   }, 50);
 }
 function endTurn() {
+  if (rec) { recDone?.(); return; }
   stopVad();
   if (recorder && recorder.state !== "inactive") recorder.stop();
 }
+function listen() { ears() === "chrome" ? listenChrome(false) : listenWhisper(); }
 
-/* hold to talk */
+/* ---------- hold to talk ---------- */
+let holding = false;
 function holdStart() {
-  if (!live || busy || recorder || mode() !== "hold") return;
+  if (!live || busy || recorder || rec || mode() !== "hold") return;
   player.pause();
+  holding = true;
+  if (ears() === "chrome") { listenChrome(true); return; }
   beginRecording((blob, type) => { if (live) sendAudio(blob, type); });
   setOrb("hearing", "Listening… let go when done");
   vad = setInterval(() => orb.style.setProperty("--lvl", Math.min(1, level() * 12).toFixed(3)), 50);
 }
 function holdStop() {
-  if (mode() !== "hold" || !recorder) return;
-  endTurn();
+  if (mode() !== "hold" || !holding) return;
+  holding = false;
+  if (rec) { const r = rec; setTimeout(() => { if (rec === r) recDone?.(); }, 400); return; }  // let the last words arrive
+  if (recorder) endTurn();
 }
 
-/* ---------- the caller's voice ---------- */
-function speak(b64, then) {
+/* ---------- the caller's voice (streamed: starts in a fraction of a second) ---------- */
+function speak(d, then) {
   setOrb("caller", "Caller is speaking", mode() === "hold" ? "Wait for the caller, then hold the circle (or space) while you answer." : "Listen. The mic opens when the caller stops. Tap the circle to skip ahead.");
-  const next = () => { player.onended = null; then(); };
-  if (!b64) { setTimeout(next, 400); return; }
-  player.src = "data:audio/mpeg;base64," + b64;
+  const next = () => { player.onended = null; player.onerror = null; then(); };
+  const src = d.audio_url || (d.audio ? "data:audio/mpeg;base64," + d.audio : null);
+  if (!src) { setTimeout(next, 400); return; }
+  player.src = src;
   player.onended = next;
+  player.onerror = next;
   player.play().catch(next);
 }
 function yourTurn() {
@@ -300,6 +401,7 @@ function setLive(on) {
 async function startCall() {
   const flow = document.querySelector("input[name=flow]:checked").value;
   const language = document.querySelector("input[name=lang]:checked").value;
+  callLang = language;
   $("lines").innerHTML = ""; $("result").innerHTML = ""; $("clock").textContent = "";
   $("status").textContent = "Ringing…";
   $("call").disabled = true;
@@ -309,14 +411,14 @@ async function startCall() {
     $("hint").innerHTML = `<span class="error">The microphone is blocked. Allow it for this site in the browser's address bar, or type your answers below.</span>`;
   }
   try {
-    const r = await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow, language }) });
+    const r = await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow, language, stream: true }) });
     if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
     const d = await r.json();
     sid = d.id;
     setLive(true);
     $("status").textContent = flow === "refresh" ? `Bed refresh call: ${d.about.hostel}` : `New PG listing call: ${d.about.pg}`;
     addLine("caller", d.caller_text);
-    speak(d.audio, yourTurn);
+    speak(d, yourTurn);
   } catch (e) {
     closeMic();
     $("status").innerHTML = `<span class="error">Could not start the call: ${e.message}</span>`;
@@ -339,22 +441,27 @@ async function sendTurn(form, silent) {
   if (busy || !sid || !live) return;
   busy = true;
   stopVad();
+  form.append("stream", "true");
+  const sentAt = performance.now();
   setOrb("thinking", "Thinking…", "Working out what you said.");
   try {
     const r = await fetch(`/api/sessions/${sid}/turn`, { method: "POST", body: form });
     if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
     const d = await r.json();
+    const total = ((performance.now() - sentAt) / 1000).toFixed(1);
+    const how = !d.stt ? "Typed" : d.stt.provider === "chrome" ? "Heard by Chrome as you spoke" : `Heard by ${d.stt.model} in ${(d.stt.ms / 1000).toFixed(1)} s`;
     if (silent) addLine("owner", "(silence)", "No speech heard", true);
-    else addLine("owner", d.heard === "..." ? "(couldn't make out any words)" : d.heard,
-                 d.stt ? `Heard by ${d.stt.model} in ${(d.stt.ms / 1000).toFixed(1)} s` : "Typed", d.heard === "...");
+    else addLine("owner", d.heard === "..." ? "(couldn't make out any words)" : d.heard, `${how} · caller answered ${total} s after you stopped`, d.heard === "...");
     addLine("caller", d.caller_text);
+    if (d.language) callLang = d.language;    // the owner may have asked for another language
     busy = false;
     if (d.done) {
       setLive(false);
       $("status").textContent = "Call ended";
-      speak(d.audio, () => setOrb("idle", "Call ended", "The caller hung up. The result is on the right."));
-      showResult(d.result);
-    } else speak(d.audio, yourTurn);
+      speak(d, () => setOrb("idle", "Call ended", "The caller hung up. The result is on the right."));
+      if (d.result) showResult(d.result);
+      else if (d.result_url) fetch(d.result_url).then(r => r.json()).then(x => showResult(x.result)).catch(() => {});
+    } else speak(d, yourTurn);
   } catch (e) {
     busy = false;
     $("hint").innerHTML = `<span class="error">${e.message}</span>`;
@@ -367,7 +474,7 @@ $("call").onclick = () => (live ? hangUp() : startCall());
 orb.addEventListener("click", () => {
   if (!live) return;
   if (orb.dataset.state === "caller") { player.pause(); player.onended?.(); }   // skip the caller's line
-  else if (mode() === "auto" && recorder) endTurn();                            // I'm done talking
+  else if (mode() === "auto" && (recorder || rec)) endTurn();                   // I'm done talking
 });
 orb.addEventListener("pointerdown", holdStart);
 orb.addEventListener("pointerup", holdStop);
@@ -381,10 +488,10 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("keyup", (e) => {
   if (e.code === "Space" && document.activeElement !== $("text") && live) { e.preventDefault(); holdStop(); }
 });
-document.querySelectorAll("input[name=mode]").forEach(i => i.addEventListener("change", () => {
+document.querySelectorAll("input[name=mode], input[name=ears]").forEach(i => i.addEventListener("change", () => {
   if (!live || busy || orb.dataset.state === "caller") return;
   if (recorder) { recorder.onstop = null; recorder.stop(); recorder = null; }
-  stopVad(); yourTurn();
+  stopChrome(true); stopVad(); yourTurn();
 }));
 
 $("typed").onsubmit = (e) => {
@@ -394,8 +501,8 @@ $("typed").onsubmit = (e) => {
   $("text").value = "";
   player.pause(); player.onended = null;
   if (recorder) { recorder.onstop = null; recorder.stop(); recorder = null; }
-  stopVad();
-  const f = new FormData(); f.append("text", t); sendTurn(f);
+  stopChrome(true); stopVad();
+  sendText(t);
 };
 
 function showResult(r) {

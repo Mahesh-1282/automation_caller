@@ -1,6 +1,6 @@
-"""Scenario lab: 100+ owner personas, English + Telugu, through the real caller.
+"""Scenario lab: 100+ owner personas, English + Telugu + Hindi, through the real caller.
 
-    .venv/bin/python scripts/scenario_lab.py                 # all scenarios, both languages
+    .venv/bin/python scripts/scenario_lab.py                 # all scenarios, all three languages
     .venv/bin/python scripts/scenario_lab.py --only R2 O1    # ids starting with these
     .venv/bin/python scripts/scenario_lab.py --speed         # also time edge-tts + Whisper on real audio
     .venv/bin/python scripts/scenario_lab.py --report-only runtime/lab/<run>   # rebuild the report
@@ -35,9 +35,11 @@ from app.runner import policy  # noqa: E402
 from app.runner.refresh import context_from_item  # noqa: E402
 from app.core.interrupts import detect  # noqa: E402
 from app.core.numbers import normalize_numbers  # noqa: E402
-from scripts.lab_scenarios import DEFAULTS, EN, SCENARIOS, TE, VOICE_PHRASES  # noqa: E402
+from scripts.lab_scenarios import DEFAULTS, EN, HI, SCENARIOS, TE, VOICE_PHRASES  # noqa: E402
 
-DISCLOSE_WORDS = {EN: ("automated", "recorded"), TE: ("ఆటోమేటెడ్", "రికార్డ్"), "hi-IN": ("ऑटोमेटेड", "रिकॉर्ड")}
+DISCLOSE_WORDS = {EN: ("automated", "recorded"), TE: ("ఆటోమేటెడ్", "రికార్డ్"), HI: ("ऑटोमेटेड", "रिकॉर्ड")}
+LANGS = (EN, TE, HI)
+LANG_NAME = {EN: "English", TE: "Telugu", HI: "Hindi"}
 
 
 class Persona:
@@ -270,6 +272,12 @@ async def speed_sample() -> dict:
               "కన్ఫర్మ్ చేస్తున్నాను సార్, 2 షేరింగ్ ఏసీ లో 4 బెడ్లు ఖాళీ, 3 షేరింగ్ నాన్ ఏసీ ఫుల్. ఇది కరెక్టేనా?"],
              ["అవును చెప్పండి", "టూ షేరింగ్ లో నాలుగు బెడ్లు ఖాళీగా ఉన్నాయి, త్రీ షేరింగ్ ఫుల్ అయిపోయింది", "అవును కరెక్ట్",
               "మీరు ఎవరు?", "హాస్టల్ అమ్మేశాము, గత నెల"]),
+        HI: (["नमस्ते सुरेश जी, यह Tenent की ऑटोमेटेड कॉल है, और यह कॉल रिकॉर्ड हो रही है। क्या आपके पास श्री साई बॉयज़ "
+              "हॉस्टल के खाली बेड अपडेट करने के लिए एक मिनट है?",
+              "अभी 2 शेयरिंग एसी और 3 शेयरिंग नॉन एसी में कितने बेड खाली हैं?",
+              "कन्फ़र्म कर लेती हूँ: 2 शेयरिंग एसी में 4 बेड खाली, 3 शेयरिंग नॉन एसी फुल। क्या यह सही है?"],
+             ["हाँ बोलिए", "दो शेयरिंग में चार बेड खाली हैं, तीन शेयरिंग फुल है", "हाँ, सही है",
+              "आप कौन बोल रहे हैं?", "हमने पिछले महीने हॉस्टल बेच दिया"]),
     }
     out = {"tts": [], "stt": [], "voice_understanding": []}
     for lang, (caller_lines, owner_lines) in sample.items():
@@ -328,14 +336,14 @@ def build_report(run_dir: Path) -> str:
     v_ms = [r["validator_ms"] for r in calls if r["validator_ms"]]
     out = [f"# Scenario lab report\n",
            f"Run {meta['started']} · LLM: {meta['llm']} · {len(calls)} calls "
-           f"({len({r['id'] for r in calls})} owner personas × English/Telugu) + {len(rules)} calling-rule checks.\n",
+           f"({len({r['id'] for r in calls})} owner personas × English/Telugu/Hindi) + {len(rules)} calling-rule checks.\n",
            "Every call is the real caller engine talking to a scripted owner persona that answers whatever the "
            "caller asks at that moment. Text goes straight in (no speech-to-text), so this measures understanding "
            "and behaviour; the voice timings are in their own section.\n",
            "## Result\n",
-           f"* **Calls: {n_pass} of {len(calls)} behaved correctly** "
-           f"(English {sum(r['passed'] for r in calls if r['lang'] == EN)}/{sum(r['lang'] == EN for r in calls)}, "
-           f"Telugu {sum(r['passed'] for r in calls if r['lang'] == TE)}/{sum(r['lang'] == TE for r in calls)}).",
+           f"* **Calls: {n_pass} of {len(calls)} behaved correctly** (" +
+           ", ".join(f"{LANG_NAME[lg]} {sum(r['passed'] for r in calls if r['lang'] == lg)}/"
+                     f"{sum(r['lang'] == lg for r in calls)}" for lg in LANGS if any(r['lang'] == lg for r in calls)) + ").",
            f"* **Calling rules: {sum(r['passed'] for r in rules)} of {len(rules)} correct.**",
            f"* Thinking time per owner turn: median {statistics.median(turn_ms) / 1000:.2f} s, "
            f"95% under {pct(turn_ms, .95) / 1000:.2f} s, slowest {max(turn_ms) / 1000:.2f} s.",
@@ -362,7 +370,7 @@ def build_report(run_dir: Path) -> str:
         for r in fails:
             out.append(f"| {r['id']} | {r['lang'][:2]} | {r['title']} | {'; '.join(r['fails'])} |")
 
-    out.append("\n## Every call\n\n| Id | Persona | English | Telugu |\n|---|---|---|---|")
+    out.append("\n## Every call\n\n| Id | Persona | English | Telugu | Hindi |\n|---|---|---|---|---|")
     by_id: dict[str, dict] = {}
     for r in calls:
         by_id.setdefault(r["id"], {"title": r["title"]})[r["lang"]] = r
@@ -370,20 +378,21 @@ def build_report(run_dir: Path) -> str:
         cell = lambda r: "–" if not r else (("✅ " if r["passed"] else "❌ ") + r["status"] +  # noqa: E731
                                            (f", {r['decision']}" if r["decision"] else "") +
                                            f", {len(r['turns'])} turns")
-        out.append(f"| {cid} | {row['title']} | {cell(row.get(EN))} | {cell(row.get(TE))} |")
+        out.append(f"| {cid} | {row['title']} | {cell(row.get(EN))} | {cell(row.get(TE))} | {cell(row.get(HI))} |")
 
     out.append("\n## Calling rules\n\n| Id | Rule | Result |\n|---|---|---|")
     for r in rules:
         out.append(f"| {r['id']} | {r['title']} | {'✅' if r['passed'] else '❌ got ' + r['got']} |")
 
     if speed:
-        tts_by = {lang: [x["ms"] for x in speed["tts"] if x["lang"] == lang] for lang in (EN, TE)}
-        stt_by = {lang: [x["ms"] for x in speed["stt"] if x["lang"] == lang] for lang in (EN, TE)}
+        langs = [lg for lg in LANGS if any(x["lang"] == lg for x in speed["tts"])]
+        tts_by = {lg: [x["ms"] for x in speed["tts"] if x["lang"] == lg] for lg in langs}
+        stt_by = {lg: [x["ms"] for x in speed["stt"] if x["lang"] == lg] for lg in langs}
         out.append("\n## Voice speed (real audio)\n")
-        out.append(f"* Caller voice (edge-tts): English median {statistics.median(tts_by[EN]) / 1000:.1f} s, "
-                   f"Telugu median {statistics.median(tts_by[TE]) / 1000:.1f} s per sentence.")
-        out.append(f"* Hearing the owner ({speed['stt'][0]['model']}): English median "
-                   f"{statistics.median(stt_by[EN]) / 1000:.1f} s, Telugu median {statistics.median(stt_by[TE]) / 1000:.1f} s.\n")
+        out.append("* Caller voice (edge-tts), median per sentence: " +
+                   ", ".join(f"{LANG_NAME[lg]} {statistics.median(tts_by[lg]) / 1000:.1f} s" for lg in langs) + ".")
+        out.append(f"* Hearing the owner ({speed['stt'][0]['model']}), median: " +
+                   ", ".join(f"{LANG_NAME[lg]} {statistics.median(stt_by[lg]) / 1000:.1f} s" for lg in langs) + ".\n")
         out.append("| Lang | Owner said | Whisper heard | Time |\n|---|---|---|---|")
         for x in speed["stt"]:
             out.append(f"| {x['lang'][:2]} | {x['said']} | {x['heard']} | {x['ms'] / 1000:.1f} s |")
@@ -394,7 +403,7 @@ def build_report(run_dir: Path) -> str:
             out.append("Each phrase spoken by edge-tts, heard by Whisper, then given to the caller. Normal answers must "
                        "NOT be mistaken for an interruption.\n")
             out.append("| Language | Interruptions recognised | Normal answers left alone |\n|---|---|---|")
-            for lang in (EN, TE):
+            for lang in [lg for lg in LANGS if any(x["lang"] == lg for x in vu)]:
                 a = [x for x in vu if x["lang"] == lang and x["want"]]
                 b = [x for x in vu if x["lang"] == lang and not x["want"]]
                 out.append(f"| {lang} | {sum(x['ok'] for x in a)} / {len(a)} | {sum(x['ok'] for x in b)} / {len(b)} |")
@@ -407,7 +416,8 @@ def build_report(run_dir: Path) -> str:
 
     out.append("\n## Sample conversations\n")
     for cid, lang in [("R01", TE), ("R22", EN), ("R18", TE), ("R31", EN), ("R30", EN), ("R09", EN), ("R39", TE),
-                      ("O01", EN), ("O03", TE), ("O23", EN), ("O28", TE), ("O38", EN), ("O54", EN)]:
+                      ("O01", EN), ("O03", TE), ("O23", EN), ("O28", TE), ("O38", EN), ("O54", EN),
+                      ("R01", HI), ("R21", HI), ("R18", HI), ("R31", HI), ("O01", HI), ("O28", HI), ("O54", HI)]:
         r = by_id.get(cid, {}).get(lang)
         if r:
             out.append(f"### {cid} ({lang[:2]}): {r['title']} → {r['status']}"
@@ -419,7 +429,7 @@ def build_report(run_dir: Path) -> str:
 async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", nargs="*", help="run scenario ids starting with these")
-    ap.add_argument("--lang", choices=[EN, TE])
+    ap.add_argument("--lang", choices=list(LANGS))
     ap.add_argument("--speed", action="store_true", help="also time edge-tts + Whisper on real audio")
     ap.add_argument("--report-only", type=Path)
     ap.add_argument("--no-report", action="store_true", help="don't overwrite docs/SCENARIO-REPORT.md")

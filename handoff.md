@@ -27,11 +27,11 @@ Constraints:
 | M2b 4-layer validator, 8 refresh personas | ✅ `tests/test_refresh_personas.py` |
 | M3 Tenent client (HMAC, retries, idempotency), call rules, store, refresh runner, scheduler | ✅ built and tested against `fake_tenent`; ⏳ waiting for Tenent's real endpoints |
 | M3b onboarding conversation, Places lookup, phone hashing, 8 onboarding personas, migration 002 | ✅ built and tested against `fake_tenent`; ⏳ same wait |
-| M4 browser mic console (`app/web.py`, `./scripts/console.sh`) | ✅ hands-free phone mode (press Start call, just talk; ends a turn after 1.3 s of quiet), hold-to-talk, typing. Follows a mid-call language switch. |
+| M4 browser mic console (`app/web.py`, `./scripts/console.sh`) | ✅ hands-free phone mode, hold-to-talk, typing. **Fast path (2026-12-13):** Chrome speech recognition (free, words appear live, caller answers ~0.7 s after you pause) or Whisper on the Mac GPU (mlx, ~0.5–1.1 s); caller voice streamed and cached per sentence (repeated lines start in ~1 ms); the 4-layer check runs after the goodbye. Every turn logged to `runtime/console/<date>/<call>.jsonl`. |
 | M5 telephony | ❌ blocked on Exotel/Plivo, DLT registration and 140/1600 numbers (see section 6) |
-| Tests | ✅ **172 pass** offline: `.venv/bin/python -m pytest -q` |
-| Scenario lab (`scripts/scenario_lab.py`, report in `docs/SCENARIO-REPORT.md`) | ✅ **253/253 calls correct**: 127 owner personas (normal, busy, opt-out, sold/closed, not owner, questions back, off-topic, abuse, silence, hang-ups, corrections, impossible numbers, language switch) × English/Telugu, real Ollama. 13/13 calling-rule checks. First pass was 210/229; every failure was fixed (section 5, items 20–27). |
-| Understanding over real voice (edge-tts → CPU Whisper → caller) | English 17/17 interruptions; Telugu 13/18 (was 5/18 before sound-alike matching); 54/54 normal answers never mistaken for an interruption. |
+| Tests | ✅ **211 pass** offline: `.venv/bin/python -m pytest -q` |
+| Scenario lab (`scripts/scenario_lab.py`, report in `docs/SCENARIO-REPORT.md`) | ✅ **380/380 calls correct**: 127 owner personas × English/Telugu/Hindi (Hindi added 2026-12-13: first pass 121/127, all fixed, section 5 items 28–33), real Ollama. 97% of turns understood by rules alone (~1 ms); 13/13 calling-rule checks. |
+| Understanding over real voice (edge-tts → Whisper on the Mac GPU → caller) | English 17/17, Hindi 17/18, Telugu 14/18 interruptions; 81/81 normal answers never mistaken for one. Whisper hears in ~0.4 s median (CPU was 4–10 s). |
 | Preflight | ✅ **READY** (10 pass, 0 fail). Warnings: migrations not applied, `CALLER_PEPPER` not set, 17 of 71 variants lack `meta.total_beds`. Auditor check: right claim 1.0, wrong claim 0.3. |
 | `run_scheduler.py --fake-tenent`, text, all 3 languages, real Ollama auditor | ✅ te, hi, en: refresh `auto_updated`, onboarding `onboarded` (pending listing + claim link) |
 | `--voice` runs (edge-tts → Whisper large-v3-turbo on CPU) | ✅ **English: refresh and onboarding both pass.** Refresh in te and hi got the right numbers by voice. Onboarding in te and hi stops on one-word numbers Whisper cannot hear (section 5, item 15). |
@@ -50,7 +50,8 @@ Environment:
 |---|---|
 | `app/config.py` | Settings. Reads `.env`, plus Supabase/Telegram values from `../Tenent/.env`. Also the Tenent URL, shared secret, pepper, Places key, store and transport settings. |
 | `app/core/llm_router.py` | OpenAI-compatible fallback chain. `avoid=` lets the auditor prefer a different provider. |
-| `app/core/stt_router.py` | Groq, then local Whisper. `prompt=` passes the caller's question as context. `looks_hallucinated()` discards invented text. |
+| `app/core/stt_router.py` | Groq, then Whisper on the Mac GPU (`mlx`, silence trimmed first), then CPU Whisper. `prompt=` passes the caller's question as context. `looks_hallucinated()` discards invented text. `warm_up()` compiles te/hi/en at server start. |
+| `app/core/tts_router.py` | edge-tts, cached per sentence in memory and `runtime/tts_cache/`; `stream()` plays sentence by sentence (missing ones made in parallel); `prewarm()` makes a call's questions while it rings. |
 | `app/core/tts_router.py` | edge-tts, retried up to 3 times. |
 | `app/core/numbers.py` | Spoken numbers and amounts in three scripts (`ఏడున్నర వేలు`, `साढ़े सात हज़ार` → 7500), times, phone numbers, yes/no/busy/opt-out, `fuzzy_yes_no`, and the Whisper misspellings seen so far. |
 | `app/core/lexicon.py` | Onboarding keywords: gender, room types, meals, veg/non-veg, amenities with negation, owner/manager, already listed, wrong number, name cleanup. |
@@ -165,10 +166,23 @@ Each item ends with **DO NOT REPEAT**: what to avoid next time. Items 1–12 are
     **DO NOT REPEAT:** `_last_question` is the bare question, never our prefix (`_say_q`, `_repeat_question`). Re-asks after a side question use the short question, not the whole greeting.
 27. **Exact keywords miss Telugu as CPU Whisper spells it** (మీరు ఎవరు → మిరు యవరు, హాస్టల్ అమ్మేశాము → హాస్తల అమే సాము): 5/18 by voice.
     **DO NOT REPEAT:** keep the consonant-skeleton sound-alike match (`interrupts.fuzzy_detect`): call-ending kinds need 0.9, short skeletons need 0.9, others 0.82. Always re-run the voice check (`scenario_lab.py --speed`) after changing keyword lists: normal answers must stay at 0 false alarms.
+28. **A negation inside a side question was read as a refusal** (Hindi pass, 2026-12-13). "कैसे मानूँ कि यह धोखा नहीं है?" ("how do I know this is *not* a fraud?") at the permission step: the scam question was answered, then its "नहीं" was read as "no" and the call ended as declined. English and Telugu only escaped by luck ("not" alone and "కాదని" are not "no" words).
+    **DO NOT REPEAT:** after an info question (who/source/robot/cost/scam/purpose/duration), yes/no/numbers are read only from `interrupts.answer_part()`, the clauses that are not the question. Nothing left → answer, re-ask, no LLM.
+29. **The lab never checked per-language expectations.** `O()`/`R()` put `expect_en`/`expect_te` inside the shared `expect`, so O23 (`lang_end`) and O48 (`owner_name`) were never checked; English O48 had been storing "Mr. Suresh Kumar".
+    **DO NOT REPEAT:** `_make()` pops them out. Names drop titles (`clean_name(person=True)`: Mr./Dr./मिस्टर), PG names never do ("Sri Sai PG").
+30. **Every bed-count answer waited for the LLM** (~0.7 s, all languages), although the rules always overrule it. Pure side questions ("who is this?") also went to the LLM.
+    **DO NOT REPEAT:** when the rules read every room still asked for, `_understand` returns without the LLM (`rules_only` note). The LLM is for the replies rules can't read.
+31. **Hindi gaps:** Hindi 21–99 are irregular words and only some were listed (चौबीस, निन्यानवे missed); "कॉल करना बंद करो" was not an opt-out; "क्या कहा?" not a repeat; "कोई पाबंदी नहीं" not "no gate time"; `_words()` split Devanagari and Telugu at vowel signs, so "हैलो? हैलो?" counted 4 words and missed the short-reply check.
+    **DO NOT REPEAT:** run the scenario lab in all three languages after any keyword change; count words with `_WORD`, never `\w`.
+32. **The console was slow and missed the owner** (Mahesh, 2026-12-13): CPU Whisper took 4–10 s per answer (more while anything else ran), the voice waited ~1 s for edge-tts, the last turn waited up to 15 s for the 4-layer check, a fixed loudness floor ignored quiet mics, and a misheard "…ఖాళీగా ఉన్నాయి? 3 షేరింగ్ పుల్" was answered as small talk.
+    **DO NOT REPEAT:** Chrome speech in the console; mlx Whisper on Apple silicon; streamed + cached TTS; result after the goodbye (`/result`); adaptive noise floor; `talks_about_rooms()` stops an LLM "question/off_topic" for anything about beds/rooms.
+33. **Sound-alike matching started mid-word in Hindi:** "लड़कियों के लिए" (girls only) matched "क्यों कॉल" (why call) and the caller explained the call 5 times.
+    **DO NOT REPEAT:** fuzzy windows start at a word start; the same info question twice in a row is read as an answer.
 
 ### Known weak spots
 
-- Telugu interruptions by CPU Whisper: 13/18. The 5 misses come back empty or unrecognisable, so the caller re-asks safely. Groq Whisper should fix most of them.
+- Telugu interruptions by Whisper: 11–13/18. The misses come back empty or unrecognisable, so the caller re-asks safely. In the console, Chrome speech avoids this; for phone calls Groq Whisper should fix most of them.
+- Chrome speech sends audio to Google: fine for Mahesh testing; real owner calls (M5) use Whisper (Groq / GPU), never the browser.
 - One-word Hindi and Telugu number answers by voice (item 15). Real owners usually answer in sentences, which work well. Test with real people in M4.
 - The onboarding call is long, about 23 questions for 2 room types. Watch for drop-offs in M4 and M5. Amenities are already one list question rather than 10 yes/no questions.
 - The rent band of ₹2,000–25,000 is global. Per-area bands need data from Tenent.

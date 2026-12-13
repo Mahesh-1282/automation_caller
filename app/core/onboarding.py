@@ -27,6 +27,7 @@ from app.core.conversation import TEMPLATES as REFRESH_TEMPLATES
 from app.core.conversation import spoken_label
 from app.core.llm_router import LLMError
 from app.core.numbers import (detect_intent_keywords, first_int, fuzzy_yes_no, normalize_numbers, parse_amount,
+                              talks_about_rooms,
                               parse_phone_in, parse_time)
 
 MAX_TURNS = 70
@@ -504,6 +505,8 @@ class OnboardingSession:
         self.outcome.llm_calls.append({"provider": res.provider, "model": res.model, "latency_ms": res.latency_ms,
                                        "step": self.step.value})
         self._last_llm_intent = str(parsed.get("intent") or "unclear")
+        if self._last_llm_intent in ("question", "off_topic") and talks_about_rooms(raw):
+            self._last_llm_intent = "unclear"  # about beds / rooms: a misheard answer, not small talk
         return self._last_llm_intent, parsed.get("value")
 
     async def _value(self, raw: str, normalized: str, rule_value, kind: type):
@@ -552,6 +555,8 @@ class OnboardingSession:
         last_kind, self._last_kind = self._last_kind, None
         hit = interrupts.detect(owner_text, self.ctx.language, normalized=normalized,
                                 free_text=self.step in (Step.PG_NAME, Step.AREA, Step.NAME))
+        if hit and hit[0] in interrupts.INFO_KINDS and hit[0] == last_kind:
+            hit = None  # the same question twice in a row: more likely an answer we mistook for one
         if hit:
             self._last_kind = last_kind
             self.outcome.transcript[-1]["interrupt"] = hit[0]
@@ -560,6 +565,12 @@ class OnboardingSession:
                 return line
             info = interrupts.reply(hit[0], self.ctx.language, "onboarding")
         waiting, self._waiting = self._waiting, False
+        if info:  # read the answer only from the part that is not the question ("is this not a fraud?" is no "no")
+            answer = interrupts.answer_part(owner_text)
+            if not answer:
+                return self._repeat_question(info)
+            owner_text, normalized = answer, normalize_numbers(answer, self.ctx.language)
+            intent = detect_intent_keywords(owner_text)
 
         self._last_llm_intent = None
         step_before = self.step
@@ -817,7 +828,7 @@ class OnboardingSession:
         return self._advance()
 
     async def _on_name(self, raw, normalized, intent):
-        name = lx.clean_name(raw)
+        name = lx.clean_name(raw, person=True)
         if len(name) < 2:
             return None
         self.data.owner_name = name

@@ -14,3 +14,7 @@ pytest>=8.0
 # Offline speech-to-text (CPU, no key). Needed for voice tests and the console when
 # there is no GROQ_API_KEY. Telugu needs the large-v3-turbo model (~1.6 GB, downloaded once).
 #   pip install faster-whisper
+
+# Whisper on the Apple-silicon GPU: ~1 s per answer instead of 4-10 s on the CPU (free, offline).
+# The model (mlx-community/whisper-large-v3-turbo, ~1.6 GB) downloads on first use.
+mlx-whisper>=0.4; sys_platform == "darwin" and platform_machine == "arm64"

@@ -2,26 +2,31 @@
 
     .venv/bin/uvicorn app.web:app --port 8765        # then open http://localhost:8765
 
-Pick refresh or onboarding and a language, press the mic button, speak as the
-owner. Your audio goes to Whisper (Groq or local), the caller answers with
-edge-tts. At the end the 4-layer validator runs and the page shows exactly what
+Pick refresh or onboarding and a language, press Start call, speak as the
+owner. Your words come from Chrome's speech recognition (fastest) or Whisper
+(Groq, the Mac GPU, or the CPU); the caller answers with edge-tts, streamed so it
+starts talking at once. Every turn is logged to runtime/console/<date>/<call>.jsonl. At the end the 4-layer validator runs and the page shows exactly what
 would be sent to Tenent. The console never writes to Tenent: it uses the demo
 listing / lead from app/demo.py.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
+import threading
 import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app import demo
 from app.config import Settings
+from app.core import interrupts
 from app.core.conversation import CallSession
 from app.core.llm_router import LLMRouter
 from app.core.onboarding import OnboardingContext, OnboardingSession
@@ -32,6 +37,7 @@ from app.integrations.fake_tenent import AMENITIES
 from app.runner.refresh import _payload, context_from_item
 
 STATIC = Path(__file__).parent / "static"
+LOGS = Path(__file__).resolve().parents[1] / "runtime" / "console"
 SESSION_TTL = 3600
 
 settings = Settings.load()
@@ -40,6 +46,7 @@ _sessions: dict[str, dict] = {}
 _llm: LLMRouter | None = None
 _stt: STTRouter | None = None
 _tts = TTSRouter()
+_speech: dict[str, tuple[str, str, float]] = {}  # id -> (text, language, created): played via /api/speech/<id>
 
 
 def llm() -> LLMRouter:
@@ -59,6 +66,7 @@ def stt() -> STTRouter:
 class NewSession(BaseModel):
     flow: str = "refresh"  # refresh | onboarding
     language: str = "te-IN"
+    stream: bool = False   # True: return an audio_url that streams, instead of the whole MP3 in the JSON
 
 
 async def _voice(text: str, language: str) -> str | None:
@@ -66,6 +74,79 @@ async def _voice(text: str, language: str) -> str | None:
         return base64.b64encode((await _tts.synthesize(text, language=language, gender="female")).audio).decode()
     except TTSError:
         return None
+
+
+async def _voice_fields(text: str, language: str, stream: bool) -> dict:
+    if not stream:
+        return {"audio": await _voice(text, language)}
+    now = time.time()
+    for k in [k for k, v in _speech.items() if now - v[2] > 600]:
+        _speech.pop(k, None)
+    key = uuid.uuid4().hex
+    _speech[key] = (text, language, now)
+    return {"audio": None, "audio_url": f"/api/speech/{key}"}
+
+
+def _log(sid: str, entry: dict, record: dict) -> None:
+    """One line per turn, so a bad call can be looked at afterwards (what was heard, how long each part took)."""
+    try:
+        day = time.strftime("%Y%m%d", time.localtime(entry["created"]))
+        path = LOGS / day / f"{time.strftime('%H%M%S', time.localtime(entry['created']))}_{entry['flow']}_{sid[:8]}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as f:
+            f.write(json.dumps({"t": round(time.time() - entry["created"], 2), **record}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+@app.on_event("startup")
+async def _warm_up():
+    """Load Whisper and the LLM in the background now, not on the owner's first answer."""
+    def run():
+        try:
+            stt().warm_up()
+        except Exception:  # noqa: BLE001 - warm-up is best effort
+            pass
+    threading.Thread(target=run, daemon=True).start()
+
+    async def ping():
+        try:
+            await llm().chat_json([{"role": "user", "content": 'Reply {"ok": true}'}], max_tokens=10)
+        except Exception:  # noqa: BLE001
+            pass
+    asyncio.create_task(ping())
+
+
+def _likely_lines(session, flow: str) -> list[str]:
+    """What this call will probably say: its fixed templates filled with what we already know."""
+    fields = {"owner": getattr(session.ctx, "owner_name", ""), "hostel": getattr(session.ctx, "hostel_name", ""),
+              "pg": getattr(session.ctx, "pg_name", "")}
+    if flow == "refresh":
+        fields["rooms"] = session._rooms([v.id for v in session.ctx.variants])
+    lines = []
+    for tmpl in list(session.t.values()) + list(interrupts.REPLIES[session.ctx.language].values()):
+        if isinstance(tmpl, str):
+            try:
+                lines.append(tmpl.format(**fields))
+            except (KeyError, IndexError):
+                pass
+    return lines
+
+
+@app.get("/api/speech/{key}")
+async def speech(key: str):
+    item = _speech.get(key)
+    if not item:
+        raise HTTPException(404, "no such line")
+    text, language, _ = item
+
+    async def gen():
+        try:
+            async for chunk in _tts.stream(text, language=language, gender="female"):
+                yield chunk
+        except TTSError:
+            return
+    return StreamingResponse(gen(), media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/")
@@ -76,7 +157,7 @@ def index():
 @app.get("/api/health")
 def health():
     return {"llm": [f"{p.name}/{p.model}" for p in llm().providers], "stt": stt().providers,
-            "local_whisper_model": settings.local_whisper_model}
+            "local_whisper_model": settings.local_whisper_model, "mlx_whisper_model": settings.mlx_whisper_model}
 
 
 @app.post("/api/sessions")
@@ -97,11 +178,15 @@ async def new_session(body: NewSession):
     sid = uuid.uuid4().hex
     _sessions[sid] = {"session": session, "flow": body.flow, "language": body.language, "created": time.time()}
     text = session.opening()
-    return {"id": sid, "about": about, "caller_text": text, "audio": await _voice(text, body.language)}
+    _log(sid, _sessions[sid], {"caller": text, "language": body.language})
+    _sessions[sid]["prewarm"] = asyncio.create_task(_tts.prewarm(_likely_lines(session, body.flow), body.language))
+    return {"id": sid, "about": about, "caller_text": text, **await _voice_fields(text, body.language, body.stream)}
 
 
 @app.post("/api/sessions/{sid}/turn")
-async def turn(sid: str, audio: UploadFile | None = File(None), text: str | None = Form(None)):
+async def turn(sid: str, audio: UploadFile | None = File(None), text: str | None = Form(None),
+               heard_by: str | None = Form(None), stream: bool = Form(False)):
+    """text: typed, or already recognised in the browser (heard_by="chrome"). audio: recognised here."""
     entry = _sessions.get(sid)
     if not entry:
         raise HTTPException(404, "session expired; start a new call")
@@ -123,17 +208,43 @@ async def turn(sid: str, audio: UploadFile | None = File(None), text: str | None
         stt_info = {"provider": res.provider, "model": res.model, "ms": res.latency_ms}
     elif text:
         heard = text.strip()
+        if heard_by:
+            stt_info = {"provider": heard_by, "model": "Chrome speech recognition", "ms": 0}
     else:
         raise HTTPException(400, "send audio or text")
     if not heard:
         heard = "..."
+    t0 = time.perf_counter()
     caller_text = await session.handle(heard)
+    think_ms = round((time.perf_counter() - t0) * 1000)
     lang = session.ctx.language
-    out = {"heard": heard, "language": lang, "stt": stt_info, "caller_text": caller_text, "audio": await _voice(caller_text, lang),
+    owner_turn = next((t for t in reversed(session.outcome.transcript) if t["role"] == "owner"), {})
+    out = {"heard": heard, "language": lang, "stt": stt_info, "think_ms": think_ms, "caller_text": caller_text,
+           **await _voice_fields(caller_text, lang, stream),
            "done": session.done, "state": getattr(session, "step", getattr(session, "state", None)).value}
-    if session.done:
-        out["result"] = await _result(entry)
+    _log(sid, entry, {"heard": heard, "stt": stt_info, "understood": owner_turn.get("interrupt") or owner_turn.get("understood"),
+                      "think_ms": think_ms, "caller": caller_text, "state": out["state"]})
+    if session.done:  # the 4-layer check can take seconds (LLM): say goodbye now, check afterwards
+        _start_result(sid, entry)
+        out["result_url"] = f"/api/sessions/{sid}/result"
     return out
+
+
+def _start_result(sid: str, entry: dict) -> None:
+    if "result" not in entry:
+        async def run():
+            r = await _result(entry)
+            _log(sid, entry, {"result": {k: r.get(k) for k in ("status", "counts", "would_send")}})
+            return r
+        entry["result"] = asyncio.create_task(run())
+
+
+@app.get("/api/sessions/{sid}/result")
+async def result(sid: str):
+    entry = _sessions.get(sid)
+    if not entry or "result" not in entry:
+        raise HTTPException(404, "no finished call with this id")
+    return {"result": await entry["result"]}
 
 
 @app.post("/api/sessions/{sid}/hangup")
@@ -141,8 +252,10 @@ async def hangup(sid: str):
     entry = _sessions.get(sid)
     if not entry:
         raise HTTPException(404, "session expired")
-    entry["session"].hangup()
-    return {"done": True, "result": await _result(entry)}
+    if not entry["session"].done:
+        entry["session"].hangup()
+    _start_result(sid, entry)
+    return {"done": True, "result": await entry["result"]}
 
 
 async def _result(entry: dict) -> dict:

@@ -23,7 +23,8 @@ from app.core import interrupts
 from app.core import lexicon as lx
 from app.core.llm_router import LLMError, LLMRouter
 from app.core.numbers import (DONT_KNOW, SAME_AS_BEFORE, _contains, detect_intent_keywords, fuzzy_yes_no, has_digits,
-                               normalize_numbers, rule_all_rooms, rule_extract, rule_extract_zeros)
+                               normalize_numbers, rule_all_rooms, rule_extract, rule_extract_zeros,
+                               talks_about_rooms)
 
 MAX_OWNER_TURNS = 10
 MAX_REASKS = 2
@@ -268,6 +269,13 @@ class CallSession:
                 return "counts", everything
         if not has_digits(normalized) and rule in ("yes", "no"):
             return rule, {}
+        # The rules win over the LLM anyway; when they already read every room still asked for, the LLM
+        # cannot change the answer, so don't wait for it.
+        ruled = {**rule_extract_zeros(normalized, pairs), **rule_extract(normalized, pairs)}
+        wanted = ids if self.state == State.READBACK else [i for i in ids if i not in self.draft]
+        if ruled and wanted and set(wanted) <= set(ruled):
+            self.outcome.notes.append(f"rules_only: {ruled}")
+            return "counts", ruled
 
         rooms = "\n".join(f'  "{v.id}": "{v.label}" (listed now: {v.stock_count} free'
                           f'{f", total {v.total_beds} beds" if v.total_beds else ""})' for v in self.ctx.variants)
@@ -318,6 +326,8 @@ class CallSession:
             counts[vid] = n
 
         intent = str(parsed.get("intent", "unclear"))
+        if intent in ("question", "off_topic") and talks_about_rooms(raw):
+            intent = "unclear"  # a misheard answer about beds ("...ఖాళీగా ఉన్నాయి?") is not small talk
         if counts:
             intent = "counts"
         elif intent == "counts":
@@ -348,6 +358,9 @@ class CallSession:
         if detect_intent_keywords(owner_text) != "opt_out":
             hit = interrupts.detect(owner_text, self.ctx.language, normalized=normalized)
             self._last_kind = last_kind
+            if hit and hit[0] in interrupts.INFO_KINDS and hit[0] == last_kind:
+                hit = None  # the same question twice in a row: more likely an answer we mistook for one
+                self._last_kind = None
             if hit:
                 self.outcome.transcript[-1]["interrupt"] = hit[0]
                 line = self._interrupt(*hit)
@@ -356,7 +369,14 @@ class CallSession:
                 info = interrupts.reply(hit[0], self.ctx.language, "refresh")
         waiting, self._waiting = self._waiting, False
 
-        intent, counts = await self._understand(owner_text, normalized)
+        answer = owner_text
+        if info:  # read yes / no / numbers only from the part that is not the question
+            answer = interrupts.answer_part(owner_text)
+        if info and not answer:
+            intent, counts = "unclear", {}  # it was only a question: answer it, no LLM needed
+        else:
+            intent, counts = await self._understand(
+                answer, normalized if answer == owner_text else normalize_numbers(answer, self.ctx.language))
         self.outcome.transcript[-1]["understood"] = {"intent": intent, "counts": counts}
 
         if not counts and intent in ("unclear", "question", "off_topic") and (info or waiting or intent != "unclear"):

@@ -76,7 +76,9 @@ ONE_MONTH = ["one month rent", "1 month rent", "month rent", "నెల అద�
 
 NAME_PREFIXES = [r"my name is", r"i am", r"i'm", r"this is", r"it's", r"name is", r"నా పేరు", r"నేను", r"मेरा नाम",
                  r"मैं", r"naa peru", r"mera naam"]
-NAME_SUFFIXES = [r"గారు", r"అండి", r"ji", r"जी", r"है", r"hai", r"here", r"speaking"]
+NAME_SUFFIXES = [r"గారు", r"అండి", r"ji", r"जी", r"है", r"हूँ", r"हूं", r"hai", r"here", r"speaking"]
+# titles before a person's name ("Mr. Suresh"); only for people, never PG names ("Sri Sai PG")
+HONORIFICS = [r"mr\.?", r"mrs\.?", r"ms\.?", r"dr\.?", r"మిస్టర్", r"मिस्टर", r"श्रीमान", r"श्रीमती"]
 
 _CLAUSES = r"[,;।]|\band\b|\bbut\b|\baur\b|और|लेकिन|మరియు|కానీ"
 
@@ -151,12 +153,15 @@ def amenities_of(text: str, allowed: list[str]) -> tuple[list[str], list[str]]:
     return [k for k in allowed if k in have], [k for k in allowed if k in nope]
 
 
-def clean_name(text: str, max_words: int = 3) -> str:
+def clean_name(text: str, max_words: int = 3, person: bool = False) -> str:
     out = text.strip().strip(".!?।")
     for p in NAME_PREFIXES:
         out = re.sub(rf"^\s*{p}\s*", "", out, flags=re.IGNORECASE)
     for s in NAME_SUFFIXES:
         out = re.sub(rf"\s*{s}\s*$", "", out, flags=re.IGNORECASE)
+    if person:
+        for h in HONORIFICS:
+            out = re.sub(rf"^\s*{h}(?!{_WORD})\s*", "", out, flags=re.IGNORECASE)
     words = out.strip(" ,.").split()
     name = " ".join(words[:max_words])
     return name.title() if name.isascii() else name

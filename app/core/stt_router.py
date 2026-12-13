@@ -1,12 +1,15 @@
 """Speech-to-text router.
 
 Order (STT_PROVIDER_ORDER): Groq Whisper (free tier, strong on Telugu/Hindi/
-Indian English) -> local faster-whisper (offline, CPU; only if installed).
+Indian English) -> mlx (Whisper on the Apple-silicon GPU, offline, ~1 s) ->
+local faster-whisper (offline, CPU, 4-10 s; only if installed).
 """
 from __future__ import annotations
 
 import asyncio
 import io
+import platform
+import threading
 import time
 from dataclasses import dataclass
 
@@ -81,6 +84,8 @@ def looks_hallucinated(text: str, language: str | None) -> bool:
     foreign = re.findall(rf"[^\sA-Za-z0-9{allowed}.,;:!?'\"()\-₹%/।]", text)
     if len(foreign) >= 2:
         return True
+    if re.search(r"(.{1,8}?)\1{5,}", text):  # stuck in a loop: "దదదదదద", "హాలో కాలో కాలో కాలో ..."
+        return True
     return len(text.split()) > 40  # an owner's turn on this call is never a speech
 
 
@@ -106,6 +111,35 @@ def decode_audio_16k(audio: bytes):
     return np.concatenate(chunks).astype(np.float32) / 32768.0
 
 
+def mlx_available() -> bool:
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return False
+    try:
+        import mlx_whisper  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def trim_silence(samples, rate: int = 16000):
+    """Cut the quiet before and after speech (Whisper without a VAD invents text in silence).
+    Returns None when there is no speech at all."""
+    import numpy as np
+
+    frame = rate // 50  # 20 ms
+    n = len(samples) // frame
+    if n == 0:
+        return None
+    rms = np.sqrt((samples[: n * frame].reshape(n, frame) ** 2).mean(axis=1))
+    floor = float(np.percentile(rms, 20))
+    voiced = np.where(rms > max(0.006, floor * 3))[0]
+    if len(voiced) < 5:  # under 0.1 s of sound: nobody spoke
+        return None
+    pad = 10  # 200 ms
+    start, end = max(0, voiced[0] - pad), min(n, voiced[-1] + pad + 1)
+    return samples[start * frame: end * frame]
+
+
 def local_whisper_available() -> bool:
     try:
         import faster_whisper  # noqa: F401
@@ -126,9 +160,48 @@ class STTRouter:
         for name in self.settings.stt_provider_order:
             if name == "groq" and self.settings.groq_api_key:
                 out.append(name)
+            elif name == "mlx" and mlx_available():
+                out.append(name)
             elif name == "local" and local_whisper_available():
                 out.append(name)
         return out
+
+    _mlx_lock = threading.Lock()  # one GPU job at a time
+
+    async def _mlx(self, audio: bytes, language: str | None, prompt: str | None = None) -> STTResult:
+        import mlx_whisper
+
+        started = time.perf_counter()
+        repo = self.settings.mlx_whisper_model
+
+        def run() -> str:
+            samples = trim_silence(decode_audio_16k(audio))
+            if samples is None:
+                return ""
+            with self._mlx_lock:
+                # greedy first; if it loops ("హాలో కాలో కాలో ..."), Whisper's usual fallback retries warmer
+                out = mlx_whisper.transcribe(samples, path_or_hf_repo=repo, language=language,
+                                             temperature=(0.0, 0.2, 0.4, 0.6), compression_ratio_threshold=2.0,
+                                             condition_on_previous_text=False,
+                                             initial_prompt=prompt[-400:] if prompt else None)
+            return out["text"].strip()
+
+        text = await asyncio.to_thread(run)
+        return STTResult(text, "mlx", f"mlx-whisper/{repo.split('/')[-1]} (Mac GPU)",
+                         int((time.perf_counter() - started) * 1000), language)
+
+    def warm_up(self) -> None:
+        """Load the local model now, so the first answer of a call isn't slow (blocking; run in a thread)."""
+        import numpy as np
+
+        if "mlx" in self.providers:
+            import mlx_whisper
+            # the GPU compiles its kernels on first use per language: do it now, not on the owner's first answer
+            noise = (np.random.default_rng(0).standard_normal(16000 * 2) * 0.05).astype(np.float32)
+            for code in ("te", "hi", "en"):
+                with self._mlx_lock:
+                    mlx_whisper.transcribe(noise, path_or_hf_repo=self.settings.mlx_whisper_model, language=code,
+                                           temperature=0.0, condition_on_previous_text=False)
 
     async def _groq(self, audio: bytes, filename: str, language: str | None, prompt: str | None = None) -> STTResult:
         started = time.perf_counter()
@@ -183,6 +256,7 @@ class STTRouter:
         for name in self.providers:
             try:
                 res = await (self._groq(audio, filename, code, prompt) if name == "groq"
+                             else self._mlx(audio, code, prompt) if name == "mlx"
                              else self._local(audio, code, prompt))
                 if (looks_hallucinated(res.text, language) or _too_long_for_audio(res.text, audio)
                         or echoes_prompt(res.text, prompt)):
@@ -191,4 +265,4 @@ class STTRouter:
             except Exception as exc:  # try the next provider
                 errors.append(f"{name}: {exc}")
         raise STTError("No STT provider worked: " + ("; ".join(errors) or
-                       "none configured (set GROQ_API_KEY or `pip install faster-whisper`)"))
+                       "none configured (set GROQ_API_KEY, or `pip install mlx-whisper` on a Mac, or `pip install faster-whisper`)"))

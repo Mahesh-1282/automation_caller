@@ -49,8 +49,10 @@ REPEAT = ["repeat", "say again", "say that again", "come again", "pardon", "didn
           "మళ్ళీ చెప్పండి", "మళ్లీ చెప్పండి", "మళ్లి చెప్పండి", "మళ్లి చపపండి", "మల్లి చెప్పండి", "మల్లి చపపండి", "మల్లీ చెప్పండి", "మళ్ళి చెప్పండి", "మళ్ళీ చెప్పు", "ఇంకోసారి చెప్పండి", "మరోసారి చెప్పండి", "అర్థం కాలేదు",
           "అర్ధం కాలేదు", "వినపడలేదు", "వినిపించలేదు", "malli cheppandi", "artham kaledu",
           "फिर से बोलिए", "फिर से बताइए", "दोबारा बोलिए", "दोबारा बताइए", "समझ नहीं आया", "सुनाई नहीं दिया", "फिर से",
-          "phir se", "dobara"]
-REPEAT_SHORT = ["what", "sorry", "huh", "hello", "ఏంటి", "ఏమిటి", "ఏంటండి", "హలో", "क्या", "हैलो", "हेलो", "जी क्या"]
+          "क्या कहा", "क्या कहा आपने", "क्या बोला", "क्या बोले", "समझा नहीं", "सुना नहीं", "धीरे बोलिए",
+          "phir se", "dobara", "kya kaha"]
+REPEAT_SHORT = ["what", "sorry", "huh", "hello", "ఏంటి", "ఏమిటి", "ఏంటండి", "హలో", "హాలో", "సారీ", "hallo", "halo", "क्या", "हैलो", "हेलो", "हलो",
+                "जी क्या", "सॉरी"]
 WAIT = ["wait", "hold on", "one second", "one sec", "just a second", "give me a second", "give me a minute",
         "let me check", "let me see", "చూసి చెప్తాను", "చూసి చెబుతాను", "చెక్ చేసి చెప్తాను", "देख के बताता", "देखकर बताता",
         "देख कर बताता", "चेक करके बताता",
@@ -102,7 +104,8 @@ CLOSED = ["sold the hostel", "sold the pg", "sold it", "we sold", "i sold", "hos
           "హాస్టల్ మూసేశాం", "హాస్టల్ మూసేసాం", "హాస్టల్ మూసేశాము", "పీజీ మూసేశాం", "హాస్టల్ క్లోజ్ చేశాం",
           "హాస్టల్ క్లోజ్ చేసాం", "హాస్టల్ క్లోజ్ అయింది", "హాస్టల్ క్లోజ్ అయిపోయింది", "పీజీ క్లోజ్ చేశాం",
           "హాస్టల్ లేదు", "హాస్టల్ ఇప్పుడు లేదు", "హాస్టల్ నడపడం లేదు", "నడపడం లేదు", "పీజీ లేదు", "రెనోవేషన్",
-          "hostel ledu", "hostel close chesam", "ammesanu",
+          "hostel ledu", "hostel close chesam", "close chesam", "close chesamu", "ammesanu", "ammesamu",
+          "amme samu", "amme sanu",
           "बेच दिया", "बेच दी", "बंद कर दिया", "बंद कर दी", "बंद हो गया", "बंद हो गई", "हॉस्टल नहीं है",
           "पीजी नहीं है अब", "अब नहीं चलाते", "अब नहीं चलता", "रेनोवेशन"]
 HUMAN = ["talk to a human", "talk to a person", "speak to a human", "speak to a person", "talk to a real person",
@@ -112,7 +115,8 @@ HUMAN = ["talk to a human", "talk to a person", "speak to a human", "speak to a 
          "इंसान से बात", "किसी इंसान", "किसी आदमी से बात", "कस्टमर केयर"]
 HOSTILE = ["idiot", "stupid", "nonsense", "shut up", "bloody", "useless fellow", "waste fellow", "get lost",
            "go to hell", "rascal", "bastard",
-           "ఛీ", "చెత్త కాల్", "పనికిమాలిన", "నోరు మూసుకో", "దొబ్బెయ్", "వెధవ",
+           "ఛీ", "చెత్త కాల్", "పనికిమాలిన", "నోరు మూసుకో", "దొబ్బెయ్", "వెధవ", "noru musko", "nor musko",
+           "noru mooskо",
            "बकवास", "पागल", "चुप रहो", "चुप कर", "बेवकूफ", "दिमाग खराब", "भाग जा"]
 LANGUAGE = {
     "te-IN": ["telugu", "తెలుగు", "తెలుగులో", "telugulo", "तेलुगु", "तेलुगू"],
@@ -209,7 +213,8 @@ MAX_INTERRUPTS = 6  # after this many, the call is going nowhere: close politely
 
 
 def _words(text: str) -> int:
-    return len(re.findall(r"\w+", text))
+    # \w alone splits Telugu / Devanagari words at vowel signs ("हैलो" would count as 2 words)
+    return len(re.findall(rf"{_WORD}+", text))
 
 
 def wanted_language(text: str, current: str) -> str | None:
@@ -266,7 +271,19 @@ def _skeletons(kind: str) -> tuple[str, ...]:
     return tuple(sk for sk in {skeleton(w) for w in words if not w.isascii()} if len(sk) >= _FUZZY_MIN)
 
 
-def _close(sk: str, text_sk: str, threshold: float) -> bool:
+def _word_starts(text: str) -> tuple[str, set[int]]:
+    """The text's skeleton, and where each word starts in it (a match may not begin mid-word:
+    "लड़कियों के लिए" hides "क्यों कॉल" from the middle of लड़कियों)."""
+    out, starts = "", set()
+    for word in re.findall(rf"{_WORD}+", text):
+        sk = skeleton(word)
+        if sk:
+            starts.add(len(out))
+            out += sk
+    return out, starts
+
+
+def _close(sk: str, text_sk: str, threshold: float, starts: set[int] | None = None) -> bool:
     import difflib
 
     n = len(sk)
@@ -276,6 +293,8 @@ def _close(sk: str, text_sk: str, threshold: float) -> bool:
         return False
     for size in (n - 1, n, n + 1):
         for i in range(0, max(1, len(text_sk) - size + 1)):
+            if starts is not None and i not in starts:
+                continue
             window = text_sk[i:i + size]
             m = difflib.SequenceMatcher(None, sk, window)
             if m.quick_ratio() >= threshold and m.ratio() >= threshold:
@@ -291,16 +310,16 @@ def _language_skeletons() -> tuple[tuple[str, str], ...]:
 
 
 def fuzzy_detect(text: str, language: str, free_text: bool = False) -> tuple[str, str | None] | None:
-    text_sk = skeleton(text)
+    text_sk, starts = _word_starts(text)
     if len(text_sk) < _FUZZY_MIN - 1:
         return None
     for code, sk in _language_skeletons():
-        if code != language and _close(sk, text_sk, 0.85):
+        if code != language and _close(sk, text_sk, 0.85, starts):
             return "language", code
     for kind, threshold in _FUZZY_KINDS:
         if free_text and kind == "off_topic":
             continue
-        if any(_close(sk, text_sk, threshold) for sk in _skeletons(kind)):
+        if any(_close(sk, text_sk, threshold, starts) for sk in _skeletons(kind)):
             return kind, None
     return None
 
@@ -354,7 +373,28 @@ def detect(text: str, language: str, free_text: bool = False, normalized: str | 
     # nothing matched exactly: try sound-alike spellings, but never on a plain yes / no / busy reply
     if not t.isascii() and detect_intent_keywords(t) in (None,):
         return fuzzy_detect(t, language, free_text)
+    # ... except that "మళలి చపపండి" has exactly the consonants of "మళ్ళీ చెప్పండి" (its చెప్పండి is also a "yes")
+    if not t.isascii() and _words(t) <= 3 and skeleton(t) in _skeletons("repeat"):
+        return "repeat", None
     return None
+
+
+_INFO_WORDS = (WHO, SOURCE, ROBOT, COST, SCAM, PURPOSE, DURATION)
+
+
+def answer_part(text: str) -> str:
+    """What is left of the reply once the side question is taken out, to read yes / no / numbers from.
+
+    "Yes, who is this?" -> "Yes". "How do I know this is not a fraud?" -> "" (its "not" is part of
+    the question, not a refusal). When only the sound-alike match found the question, the whole
+    reply was the question."""
+    from app.core.numbers import _CLAUSE_SPLIT
+
+    parts = [p for p in re.split(_CLAUSE_SPLIT, text, flags=re.IGNORECASE) if p and p.strip()]
+    keep = [p.strip() for p in parts if not any(_contains(p, words) for words in _INFO_WORDS)]
+    if len(keep) == len(parts):
+        return ""
+    return ", ".join(keep)
 
 
 def reply(kind: str, language: str, flow: str, again: bool = False, **fmt) -> str:

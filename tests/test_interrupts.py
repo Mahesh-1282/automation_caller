@@ -239,3 +239,130 @@ def test_sound_alike_language_request():
 ])
 def test_sound_alike_leaves_normal_answers_alone(heard):
     assert detect(heard, "te-IN") is None
+
+
+# ---- Hindi pass of the scenario lab: same personas, said in Hindi
+from app.core.interrupts import answer_part  # noqa: E402
+from app.core.lexicon import clean_name  # noqa: E402
+from app.core.numbers import detect_intent_keywords, parse_time  # noqa: E402
+
+
+class CountingLLM(NoLLM):
+    def __init__(self):
+        self.calls = 0
+
+    async def chat_json(self, messages, **kw):
+        self.calls += 1
+        return await super().chat_json(messages, **kw)
+
+
+def test_negation_inside_a_question_is_not_a_refusal():
+    # "how do I know this is NOT a fraud?" at the permission step used to end the call as declined
+    s, said = onboarding("hi-IN", ["हाँ जी", "मैं मालिक हूँ", "कैसे मानूँ कि यह धोखा नहीं है?", "ठीक है, बोलिए"])
+    assert s.outcome.status == "in_progress" and s.step.value == "GENDER"
+    assert "असली कॉल" in said[3]
+
+
+@pytest.mark.parametrize("text,rest", [
+    ("Yes, who is this?", "Yes"), ("हाँ, कौन बोल रहा है?", "हाँ"), ("कैसे मानूँ कि यह धोखा नहीं है?", ""),
+    ("Who is this and how long will it take?", ""), ("మీరు ఎవరు? టూ షేరింగ్ లో 4", "టూ షేరింగ్ లో 4"),
+])
+def test_answer_part(text, rest):
+    assert answer_part(text) == rest
+
+
+@pytest.mark.parametrize("text,kind", [
+    ("हैलो? हैलो?", "repeat"), ("सॉरी, आपने क्या कहा?", "repeat"), ("क्या?", "repeat"), ("एक मिनट रुकिए", "wait"),
+    ("क्या आप रोबोट हैं?", "robot"), ("यह फ्रॉड कॉल है क्या?", "scam"), ("कितना समय लगेगा?", "duration"),
+    ("आज क्रिकेट का स्कोर क्या है?", "off_topic"), ("मुझे किसी इंसान से बात करनी है", "human"),
+    ("चुप रहो, बेवकूफ", "hostile"), ("क्या आप तेलुगु में बात कर सकते हैं?", "language"),
+])
+def test_detects_hindi(text, kind):
+    assert detect(text, "hi-IN", normalized=normalize_numbers(text, "hi-IN"))[0] == kind
+
+
+def test_hindi_stop_calling_is_opt_out():
+    assert detect_intent_keywords("मुझे कॉल करना बंद करो, मुझे इंटरेस्ट नहीं है") == "opt_out"
+    s, _ = refresh("hi-IN", ["हाँ बोलिए", "मुझे कॉल करना बंद करो"])
+    assert s.outcome.status == "opted_out"
+
+
+@pytest.mark.parametrize("words,num", [("चौबीस", "24"), ("निन्यानवे", "99"), ("पैंतालीस", "45"), ("सत्तर", "70")])
+def test_hindi_numbers_21_to_99(words, num):
+    assert normalize_numbers(words, "hi-IN") == num
+
+
+def test_hindi_gate_open_all_day():
+    assert parse_time(normalize_numbers("कोई पाबंदी नहीं, गेट चौबीस घंटे खुला है", "hi-IN")) == "No restriction"
+
+
+@pytest.mark.parametrize("said,name", [("I am Mr. Suresh Kumar", "Suresh Kumar"), ("मैं मिस्टर सुरेश कुमार हूँ", "सुरेश कुमार")])
+def test_titles_are_not_part_of_the_name(said, name):
+    assert clean_name(said, person=True) == name
+    assert clean_name("Sri Sai PG", max_words=6) == "Sri Sai Pg"  # PG names keep "Sri"
+
+
+def test_clear_counts_never_wait_for_the_llm():
+    llm = CountingLLM()
+    s = CallSession(CallContext("l1", "Sri Sai Hostel", "Suresh", "hi-IN", list(VARIANTS)), llm)
+    s.opening()
+    for line in ["हाँ बोलिए", "दो शेयरिंग में चार बेड खाली हैं, तीन शेयरिंग फुल है", "हाँ, सही है"]:
+        asyncio.run(s.handle(line))
+    assert s.outcome.status == "confirmed" and s.outcome.counts == {"v1": 4, "v2": 0} and llm.calls == 0
+
+
+def test_side_question_alone_does_not_ask_the_llm():
+    llm = CountingLLM()
+    s = CallSession(CallContext("l1", "Sri Sai Hostel", "Suresh", "hi-IN", list(VARIANTS)), llm)
+    s.opening()
+    said = asyncio.run(s.handle("आप कौन बोल रहे हैं?"))
+    assert "Tenent" in said and llm.calls == 0 and s.state.value == "GREET"
+
+
+# ---- console voice test (2026-12-13): misheard bed answers were called small talk
+from app.core.numbers import talks_about_rooms  # noqa: E402
+from app.core.tts_router import sentences  # noqa: E402
+
+
+@pytest.mark.parametrize("text,yes", [
+    ("టూ శేరింగ్ లో నాన్బు బెడ్లు ఖాళిగా ఉన్నాయి? 3 షేరింగ్ పుల్", True), ("दो शेयरिंग में चार बेड खाली हैं", True),
+    ("all rooms are full", True), ("What's the cricket score?", False), ("ఈరోజు క్రికెట్ స్కోర్ ఎంత?", False),
+])
+def test_talk_about_rooms_is_never_small_talk(text, yes):
+    assert talks_about_rooms(text) is yes
+
+
+def test_whisper_spellings_of_full_and_four():
+    n = normalize_numbers("టూ షేరింగ్ లో నాలుబు, 3 షేరింగ్ పుల్", "te-IN")
+    assert rule_extract(n, PAIRS) == {"v1": 4, "v2": 0}
+
+
+def test_sentences_for_the_voice_cache():
+    assert sentences("Namaste Mr. Rao, this is Tenent. How many beds are free?") == [
+        "Namaste Mr. Rao, this is Tenent.", "How many beds are free?"]
+    assert sentences("Sure. How many beds are free?") == ["Sure. How many beds are free?"]
+    assert sentences("సరే. ప్రస్తుతం ఎన్ని బెడ్లు ఖాళీగా ఉన్నాయి?") == ["సరే. ప్రస్తుతం ఎన్ని బెడ్లు ఖాళీగా ఉన్నాయి?"]
+
+
+def test_sound_alike_never_starts_mid_word():
+    # "लड़कियों के लिए" (girls only) contains the consonants of "क्यों कॉल" (why call) from mid-word
+    assert detect("सिर्फ़ लड़कियों के लिए", "hi-IN") is None
+    s, _ = onboarding("hi-IN", ["हाँ जी", "मैं मालिक हूँ", "ठीक है, बोलिए", "सिर्फ़ लड़कियों के लिए"])
+    assert s.data.gender == "Girls"
+
+
+def test_same_side_question_twice_is_read_as_an_answer():
+    s, said = onboarding("en-IN", ["yes", "owner", "ok", "why are you calling?", "why are you calling? boys"])
+    assert s.data.gender == "Boys" and said[4] != said[5]
+
+
+def test_whisper_spelling_of_say_again_with_a_yes_word_inside():
+    assert detect("మళలి చపపండి", "te-IN") == ("repeat", None)
+    assert detect("అవును చెప్పండి", "te-IN") is None
+
+
+def test_looping_whisper_output_is_discarded():
+    from app.core.stt_router import looks_hallucinated
+    assert looks_hallucinated("నరదన మరద బసిదదదదదదదదదదదదదదద", "te-IN")
+    assert looks_hallucinated("హాలో హాలో హాలో కాలో కాలో కాలో కాలో కాలో కాలో", "te-IN")
+    assert not looks_hallucinated("టూ షేరింగ్ లో నాలుగు బెడ్లు ఖాళీ", "te-IN")

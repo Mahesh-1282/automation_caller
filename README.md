@@ -44,12 +44,16 @@ cp .env.example .env                           # add the free keys you have; all
 .venv/bin/python scripts/run_scheduler.py --fake-tenent --lang te          # te | hi | en
 .venv/bin/python scripts/run_scheduler.py --fake-tenent --lang hi --voice  # real voice through Whisper
 
-# 2. Be the owner yourself, with your microphone (opens http://localhost:8765):
+# 2. Be the owner yourself, with your microphone (opens http://localhost:8765, use Chrome):
 ./scripts/console.sh
 #    Press Start call. Hands-free mode works like a phone: the caller speaks, the mic
-#    opens, and your turn ends after ~1.3 s of quiet. Hold-to-talk and typing also work.
+#    opens, your words appear as you talk, and the caller answers ~0.7 s after you pause.
+#    "Chrome speech" (default) hears you through Chrome's free recogniser; "Whisper on this
+#    computer" uses Groq if GROQ_API_KEY is set, else Whisper on the Mac GPU (mlx, ~1 s), else
+#    the CPU. The caller's voice streams and repeated sentences come from runtime/tts_cache.
+#    Every turn (what was heard, timings) is logged to runtime/console/<date>/<call>.jsonl.
 
-# 3. 127 owner personas (busy, sold, off-topic, abuse, silence, ...) x English/Telugu, with timings:
+# 3. 127 owner personas (busy, sold, off-topic, abuse, silence, ...) x English/Telugu/Hindi, with timings:
 .venv/bin/python scripts/scenario_lab.py            # -> docs/SCENARIO-REPORT.md
 .venv/bin/python scripts/scenario_lab.py --speed    # + edge-tts / Whisper timings and the real-voice check
 

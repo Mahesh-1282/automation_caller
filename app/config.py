@@ -43,9 +43,10 @@ class Settings:
     llm_provider_order: list[str] = field(default_factory=lambda: ["nvidia", "groq", "gemini", "ollama"])
     model_overrides: dict[str, str] = field(default_factory=dict)
 
-    stt_provider_order: list[str] = field(default_factory=lambda: ["groq", "local"])
+    stt_provider_order: list[str] = field(default_factory=lambda: ["groq", "mlx", "local"])
     groq_stt_model: str = "whisper-large-v3-turbo"
     local_whisper_model: str = "large-v3-turbo"
+    mlx_whisper_model: str = "mlx-community/whisper-large-v3-turbo"
 
     supabase_url: str = ""
     supabase_service_role_key: str = ""
@@ -97,9 +98,10 @@ class Settings:
             ollama_base_url=get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/"),
             llm_provider_order=_csv(get("LLM_PROVIDER_ORDER", "nvidia,groq,gemini,ollama")),
             model_overrides=overrides,
-            stt_provider_order=_csv(get("STT_PROVIDER_ORDER", "groq,local")),
+            stt_provider_order=_csv(get("STT_PROVIDER_ORDER", "groq,mlx,local")),
             groq_stt_model=get("GROQ_STT_MODEL", "whisper-large-v3-turbo"),
             local_whisper_model=get("LOCAL_WHISPER_MODEL", "large-v3-turbo"),
+            mlx_whisper_model=get("MLX_WHISPER_MODEL", "mlx-community/whisper-large-v3-turbo"),
             supabase_url=get_with_tenent("SUPABASE_URL").rstrip("/"),
             supabase_service_role_key=get_with_tenent("SUPABASE_SERVICE_ROLE_KEY"),
             telegram_bot_token=get_with_tenent("TELEGRAM_BOT_TOKEN"),

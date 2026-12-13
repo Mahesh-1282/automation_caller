@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-EN, TE = "en-IN", "te-IN"
+EN, TE, HI = "en-IN", "te-IN", "hi-IN"
 
 DEFAULTS = {
     "refresh": {
@@ -30,6 +30,8 @@ DEFAULTS = {
         TE: {"GREET": "అవును చెప్పండి",
              "COLLECT": "టూ షేరింగ్ లో నాలుగు బెడ్లు ఖాళీగా ఉన్నాయి, త్రీ షేరింగ్ ఫుల్ అయిపోయింది",
              "READBACK": "అవును కరెక్ట్"},
+        HI: {"GREET": "हाँ बोलिए", "COLLECT": "दो शेयरिंग में चार बेड खाली हैं, तीन शेयरिंग फुल है",
+             "READBACK": "हाँ, सही है"},
     },
     "onboarding": {
         EN: {"DISCLOSE": "Yes", "ROLE": "I am the owner", "PERMISSION": "OK sure, go ahead", "PG_NAME": "Sri Sai PG",
@@ -52,6 +54,16 @@ DEFAULTS = {
              "AREA": "జేఎన్టీయూ మెట్రో దగ్గర", "NAME": "నా పేరు రమేష్", "READBACK": "అవును కరెక్ట్",
              "PRICE_CONFIRM": "అవును", "REFERRAL_CONFIRM": "అవును",
              "CONSENT_LISTING": "అవును", "CONSENT_REFRESH": "అవును", "CONSENT_WHATSAPP": "సరే"},
+        HI: {"DISCLOSE": "हाँ जी", "ROLE": "मैं मालिक हूँ", "PERMISSION": "ठीक है, बोलिए", "PG_NAME": "श्री साई पीजी",
+             "GENDER": "लड़कों के लिए", "ROOM_TYPES": "दो शेयरिंग और तीन शेयरिंग",
+             "ROOM_PRICE:0": "साढ़े सात हज़ार", "ROOM_TOTAL:0": "बीस बेड", "ROOM_FREE:0": "तीन खाली हैं",
+             "ROOM_PRICE:1": "छह हज़ार महीना", "ROOM_TOTAL:1": "तीस", "ROOM_FREE:1": "फुल है",
+             "ROOM_PRICE": "पांच हज़ार", "ROOM_TOTAL": "दस", "ROOM_FREE": "दो",
+             "FOOD": "हाँ, खाना मिलता है", "MEALS": "नाश्ता और डिनर", "FOOD_TYPE": "वेज और नॉन वेज दोनों",
+             "AMENITIES": "वाईफाई, गर्म पानी, वॉशिंग मशीन और सीसीटीवी, एसी नहीं है", "DEPOSIT": "पांच हज़ार",
+             "GATE": "रात साढ़े दस बजे", "AREA": "जेएनटीयू मेट्रो के पास", "NAME": "मेरा नाम रमेश है",
+             "READBACK": "हाँ, सही है", "PRICE_CONFIRM": "हाँ", "REFERRAL_CONFIRM": "हाँ",
+             "CONSENT_LISTING": "हाँ", "CONSENT_REFRESH": "हाँ", "CONSENT_WHATSAPP": "ठीक है"},
     },
 }
 
@@ -73,20 +85,33 @@ class Scenario:
     expect: dict = field(default_factory=dict)
     expect_en: dict = field(default_factory=dict)
     expect_te: dict = field(default_factory=dict)
+    hi: dict | None = None   # plan for the Hindi call (filled from HI_PLANS below)
+    expect_hi: dict = field(default_factory=dict)
 
     def plans(self):
         if self.en is not None:
             yield EN, self.en, {**self.expect, **self.expect_en}
         if self.te is not None:
             yield TE, self.te, {**self.expect, **self.expect_te}
+        if self.hi is not None:
+            exp = {**self.expect, **self.expect_hi}
+            if "never_say" in self.expect_hi:  # Hindi small-talk words come on top of the en/te ones
+                exp["never_say"] = list(self.expect.get("never_say", [])) + self.expect_hi["never_say"]
+            yield HI, self.hi, exp
+
+
+def _make(flow, id, cat, title, en, te, expect):
+    # expect_en / expect_te are per-language checks, not part of the shared `expect`
+    per = {k: expect.pop(k, {}) for k in ("expect_en", "expect_te")}
+    return Scenario(id, flow, cat, title, en, te, expect, **per)
 
 
 def R(id, cat, title, en, te, **expect):
-    return Scenario(id, "refresh", cat, title, en, te, expect)
+    return _make("refresh", id, cat, title, en, te, expect)
 
 
 def O(id, cat, title, en, te, **expect):
-    return Scenario(id, "onboarding", cat, title, en, te, expect)
+    return _make("onboarding", id, cat, title, en, te, expect)
 
 
 D = DEFAULTS
@@ -508,6 +533,160 @@ SCENARIOS: list[Scenario] = [
 ]
 
 
+# ===================================================================== Hindi: the same personas, said in Hindi
+DR_HI, DO_HI = D["refresh"][HI], D["onboarding"][HI]
+OK_HI = "ठीक है, बोलिए"
+HI_PLANS: dict[str, dict] = {
+    # ---- refresh
+    "R01": {},
+    "R02": {"GREET": ["हाँ, दो शेयरिंग में चार बेड खाली हैं, तीन शेयरिंग फुल है"]},
+    "R03": {"COLLECT": ["दो शेयरिंग में चार बेड खाली हैं", "तीन शेयरिंग फुल है"]},
+    "R04": {"COLLECT": ["पहले जैसा ही है, कोई बदलाव नहीं"]},
+    "R05": {"COLLECT": ["सब फुल है, एक भी बेड खाली नहीं"]},
+    "R06": {"READBACK": ["नहीं, दो शेयरिंग में पांच हैं, चार नहीं", "हाँ, सही है"]},
+    "R07": {"READBACK": ["नहीं", "हाँ, सही है"],
+            "COLLECT": [DR_HI["COLLECT"], "दो शेयरिंग में दो बेड, तीन शेयरिंग में एक बेड"]},
+    "R08": {"COLLECT": ["2 शेयरिंग में 4, 3 शेयरिंग में 0"]},
+    "R09": {"COLLECT": ["दो शेयरिंग में चालीस बेड खाली हैं, तीन शेयरिंग फुल है"]},
+    "R10": {"COLLECT": ["कुछ बेड खाली हैं", DR_HI["COLLECT"]]},
+    "R11": {"COLLECT": ["मुझे नहीं पता, मैनेजर देखता है", "सच में पता नहीं", "मालूम नहीं"]},
+    "R12": {"GREET": ["गाड़ी चला रहा हूँ, बाद में कॉल कीजिए"]},
+    "R13": {"GREET": ["अभी बिज़ी हूँ, शाम छह बजे के बाद कॉल करो"]},
+    "R14": {"COLLECT": ["सॉरी, मीटिंग में हूँ, बाद में कॉल कीजिए"]},
+    "R15": {"GREET": ["दोबारा कॉल मत करना"]},
+    "R16": {"COLLECT": ["मुझे कॉल करना बंद करो, मुझे इंटरेस्ट नहीं है"]},
+    "R17": {"GREET": ["गलत नंबर है"]},
+    "R18": {"GREET": ["हमने पिछले महीने हॉस्टल बेच दिया"]},
+    "R19": {"COLLECT": ["असल में हॉस्टल अब बंद हो गया है"]},
+    "R20": {"GREET": ["हॉस्टल में रेनोवेशन चल रहा है, अभी कोई स्टूडेंट नहीं है"]},
+    "R21": {"GREET": ["आप कौन बोल रहे हैं?", OK_HI]},
+    "R22": {"GREET": ["हाँ, कौन बोल रहा है?"]},
+    "R23": {"GREET": ["क्या आप रोबोट हैं?", "ठीक है, बताइए"]},
+    "R24": {"GREET": ["आपको मेरा नंबर कहाँ से मिला?", OK_HI]},
+    "R25": {"COLLECT": ["इसके लिए कुछ पैसे देने पड़ेंगे क्या?", DR_HI["COLLECT"]]},
+    "R26": {"GREET": ["यह फ्रॉड कॉल है क्या?", OK_HI]},
+    "R27": {"COLLECT": ["माफ़ कीजिए, फिर से बोलिए", DR_HI["COLLECT"]]},
+    "R28": {"GREET": ["हैलो? हैलो?", "हाँ, बताइए"]},
+    "R29": {"COLLECT": ["एक सेकंड रुकिए, रजिस्टर देखकर बताता हूँ", DR_HI["COLLECT"]]},
+    "R30": {"GREET": ["क्या आप तेलुगु में बात कर सकते हैं?", DR_TE["GREET"]]},
+    "R31": {"COLLECT": ["आज क्रिकेट का स्कोर क्या है?", DR_HI["COLLECT"]]},
+    "R32": {"GREET": ["क्या आप मुझे लोन दिला सकते हैं?", OK_HI]},
+    "R33": {"GREET": ["आपकी शादी हो गई?", "ठीक है, बताइए"]},
+    "R34": {"COLLECT": ["पहले एक चुटकुला सुनाओ", DR_HI["COLLECT"]]},
+    "R35": {"COLLECT": ["चुनाव कौन जीतेगा?", DR_HI["COLLECT"]]},
+    "R36": {"GREET": ["मुझे कमरा चाहिए, है क्या?", "सॉरी, मैं मालिक का बेटा हूँ। बोलिए"]},
+    "R37": {"GREET": ["मुझे किसी इंसान से बात करनी है"]},
+    "R38": {"COLLECT": ["चुप रहो, मेरा टाइम बर्बाद मत करो"]},
+    "R39": {"GREET": ["...", "...", "..."], "COLLECT": ["...", "...", "..."]},
+    "R40": {"COLLECT": ["...", DR_HI["COLLECT"]]},
+    "R41": {"GREET": [None]},
+    "R42": {"COLLECT": [None]},
+    "R43": {"READBACK": [None]},
+    "R44": {"COLLECT": ["किराया अब आठ हज़ार हो गया है। दो शेयरिंग में चार खाली, तीन शेयरिंग फुल"]},
+    "R45": {"COLLECT": ["हमने सिंगल रूम भी शुरू किए हैं, वहाँ दो खाली हैं। दो शेयरिंग में चार खाली, तीन शेयरिंग फुल"]},
+    "R46": {"COLLECT": ["do sharing mein chaar bed khali hai, teen sharing full hai"]},  # Hinglish
+    "R47": {"COLLECT": ["आजकल बिज़नेस थोड़ा कम है, दिवाली पर स्टूडेंट्स घर चले गए, तो दो शेयरिंग में लगभग चार बेड "
+                        "खाली हैं और तीन शेयरिंग तो फुल ही है"]},
+    "R48": {"GREET": ["आप क्यों कॉल कर रहे हैं?", OK_HI]},
+    "R49": {"GREET": ["कितना समय लगेगा?", OK_HI]},
+    "R50": {"READBACK": ["नहीं, दो शेयरिंग में पांच", "नहीं, दो शेयरिंग में छह", "नहीं, दो शेयरिंग में सात", "हाँ"]},
+    "R51": {"COLLECT": ["दो शेयरिंग में चार खाली, बाकी सब पहले जैसा"]},
+    "R52": {"GREET": ["मैं मैनेजर हूँ, मालिक शहर से बाहर हैं। दो शेयरिंग में चार खाली, तीन शेयरिंग फुल"]},
+    "R53": {"GREET": ["अभी नहीं"]},
+    "R54": {"GREET": ["घर में किसी की मौत हो गई है, अभी परेशान मत कीजिए"]},
+    "R55": {"COLLECT": ["क्या?"] * 7},
+    "R56": {"COLLECT": ["दो शेयरिंग में कोई बेड खाली नहीं, तीन शेयरिंग में भी नहीं"]},
+    "R57": {"COLLECT": ["दोनों में चार चार बेड खाली हैं"]},
+    "R58": {"READBACK": ["नहीं, दो शेयरिंग में पांच", None]},
+    "R59": {"GREET": ["कल सुबह कॉल कीजिए, अभी बिज़ी हूँ"]},
+    "R60": {"GREET": ["आप कौन हैं और कितना टाइम लगेगा?", OK_HI]},
+    "R61": {"COLLECT": ["ला ला ला हम्म"]},
+    "R62": {"COLLECT": ["Two sharing has four beds free, three sharing is full"]},  # English on a Hindi call
+    "R63": {"COLLECT": ["दो शेयरिंग माइनस दो, तीन शेयरिंग फुल"]},
+    "R64": {"COLLECT": ["दो शेयरिंग चार, नहीं नहीं पांच। तीन शेयरिंग फुल"], "READBACK": ["नहीं, दो शेयरिंग में पांच", "हाँ"]},
+    "R65": {"COLLECT": ["मेरे मैनेजर को 9876543210 पर कॉल कीजिए, उसे पता है"]},
+    "R66": {"COLLECT": ["हाँ"]},
+    # ---- onboarding
+    "O01": {},
+    "O02": {"ROLE": ["मैं मैनेजर हूँ"]},
+    "O03": {"ROLE": ["नहीं, मैं यहाँ खाना बनाता हूँ"], "REFERRAL": ["मालिक का नंबर 9876543210 है"], "REFERRAL_CONFIRM": ["हाँ"]},
+    "O04": {"ROLE": ["नहीं, मैं यहाँ बस काम करता हूँ"], "REFERRAL": ["नहीं, उनका नंबर नहीं दे सकता"]},
+    "O05": {"DISCLOSE": ["गलत नंबर"]},
+    "O06": {"DISCLOSE": ["नहीं, यह घर है, पीजी नहीं है"]},
+    "O07": {"DISCLOSE": ["हाँ, हम पहले से Tenent पर हैं"]},
+    "O08": {"PERMISSION": ["नहीं, मुझे इंटरेस्ट नहीं है"]},
+    "O09": {"DISCLOSE": ["दिलचस्पी नहीं है"]},
+    "O10": {"DISCLOSE": ["अभी बिज़ी हूँ, बाद में कॉल करो"]},
+    "O11": {"PERMISSION": ["इस नंबर पर दोबारा कॉल मत करना"]},
+    "O12": {"DISCLOSE": ["हमने पिछले साल पीजी बंद कर दिया"]},
+    "O13": {"DISCLOSE": ["मैंने हॉस्टल किसी और को बेच दिया"]},
+    "O14": {"DISCLOSE": ["कौन है?", "हाँ"]},
+    "O15": {"DISCLOSE": ["मेरा नंबर कहाँ से मिला?", "हाँ, यह श्री साई पीजी है"]},
+    "O16": {"PERMISSION": ["फ्री है क्या? कोई कमीशन?", OK_HI]},
+    "O17": {"PERMISSION": ["कैसे मानूँ कि यह धोखा नहीं है?", OK_HI]},
+    "O18": {"ROLE": ["रुकिए, आप रोबोट हैं क्या?", "मैं मालिक हूँ"]},
+    "O19": {"ROOM_TYPES": ["सॉरी, आपने क्या कहा?", DO_HI["ROOM_TYPES"]]},
+    "O20": {"DEPOSIT": ["एक मिनट, देखकर बताता हूँ", "पांच हज़ार"]},
+    "O21": {"FOOD": ["वैसे, इंडिया ने क्रिकेट मैच जीता क्या?", "हाँ, खाना मिलता है"]},
+    "O22": {"GATE": ["इस हफ्ते कौन सी फिल्म अच्छी है?", "रात साढ़े दस बजे"]},
+    "O23": {"PERMISSION": ["इंग्लिश में बोलिए", "OK sure, go ahead"]},
+    "O24": {"GENDER": ["सिर्फ़ लड़कियों के लिए"]},
+    "O25": {"GENDER": ["को-लिविंग, लड़के और लड़कियाँ दोनों"]},
+    "O26": {"ROOM_TYPES": ["सिर्फ़ सिंगल रूम"], "ROOM_PRICE:0": ["दस हज़ार"], "ROOM_TOTAL:0": ["आठ"],
+            "ROOM_FREE:0": ["दो"], "FOOD": ["खाना नहीं है"], "AMENITIES": ["कुछ खास नहीं"],
+            "DEPOSIT": ["कोई डिपॉजिट नहीं"], "GATE": ["कोई टाइम नहीं, चौबीस घंटे"]},
+    "O27": {"ROOM_TYPES": ["सिंगल रूम और डॉर्मिटरी"]},
+    "O28": {"ROOM_PRICE:0": ["सात सौ पचास"], "PRICE_CONFIRM": ["नहीं, साढ़े सात हज़ार"]},
+    "O29": {"ROOM_PRICE:0": ["साठ हज़ार"], "PRICE_CONFIRM": ["हाँ, यह लग्ज़री पीजी है"]},
+    "O30": {"ROOM_FREE:0": ["पच्चीस", "तीन"]},
+    "O31": {"READBACK": ["नहीं, दो शेयरिंग का किराया आठ हज़ार है", "हाँ, सही है"],
+            "ROOM_PRICE:0": ["साढ़े सात हज़ार", "आठ हज़ार"]},
+    "O32": {"READBACK": ["नहीं", "हाँ, सही है"], "FIX": ["डिपॉजिट गलत है"], "DEPOSIT": ["पांच हज़ार", "छह हज़ार"]},
+    "O33": {"CONSENT_LISTING": ["नहीं, ऑनलाइन मत डालिए"]},
+    "O34": {"CONSENT_REFRESH": ["नहीं, मैं खुद अपडेट कर दूँगा"], "CONSENT_WHATSAPP": ["हाँ, व्हाट्सऐप ठीक है"]},
+    "O35": {"ROOM_TOTAL:1": [None]},
+    "O36": {"GENDER": ["...", "...", "..."]},
+    "O37": {"AMENITIES": ["...", "...", "..."]},
+    "O38": {"ROOM_PRICE:0": ["तुझे क्यों बताऊँ, बेवकूफ"]},
+    "O39": {"PERMISSION": ["क्या मैं आपकी टीम के किसी इंसान से बात कर सकता हूँ?"]},
+    "O40": {"DEPOSIT": ["एक महीने का किराया"]},
+    "O41": {"FOOD": ["हाँ, सिर्फ़ लंच, शुद्ध शाकाहारी"]},
+    "O42": {"GATE": ["कोई पाबंदी नहीं, गेट चौबीस घंटे खुला है"]},
+    "O43": {"AMENITIES": ["वाईफाई और पावर बैकअप है, लेकिन एसी नहीं और लिफ्ट नहीं"]},
+    "O44": {"ROOM_PRICE:0": ["महीने का सात हज़ार पांच सौ रुपये, खाने के साथ"]},
+    "O45": {"PERMISSION": ["कितनी देर लगेगी?", OK_HI]},
+    "O46": {"DISCLOSE": ["यह कॉल किस बारे में है?", "हाँ"]},
+    "O47": {"AREA": ["उप्पल क्रिकेट स्टेडियम के पास"]},
+    "O48": {"NAME": ["मैं मिस्टर सुरेश कुमार हूँ"]},
+    "O49": {"ROOM_TYPES": ["सिंगल, दो शेयरिंग, तीन शेयरिंग और चार शेयरिंग"]},
+    "O50": {"CONSENT_LISTING": [None]},
+    "O51": {"ROOM_PRICE:0": ["धीरे बोलिए, समझ नहीं आया", "साढ़े सात हज़ार"]},
+    "O52": {"ROLE": ["नहीं, मैं वार्डन हूँ"], "REFERRAL": ["नौ आठ सात छह पांच चार तीन दो एक शून्य"],
+            "REFERRAL_CONFIRM": ["हाँ"]},
+    "O53": {"DISCLOSE": ["हाँ, कौन बोल रहा है?"]},
+    "O54": {"GENDER": ["क्रिकेट स्कोर?", "कोई अच्छी फिल्म?", "एक चुटकुला सुनाओ", "लोन दिला सकते हो?", "आज मौसम कैसा है?",
+                       "चुनाव कौन जीतेगा?", "एक गाना गाओ"]},
+    "O56": {"ROOM_PRICE:0": ["फ्री है, कोई किराया नहीं"]},
+    "O57": {"ROOM_TOTAL:0": ["नौ सौ निन्यानवे"]},
+    "O58": {"DISCLOSE": [None]},
+    "O59": {"PERMISSION": ["नहीं, मैं खुद वेबसाइट पर डाल दूँगा"]},
+    "O60": {"ROOM_TYPES": ["नीचे सिंगल रूम हैं, ऊपर दो शेयरिंग और तीन शेयरिंग, और छत पर डॉर्मिटरी"]},
+    "O61": {"GENDER": ["బాయ్స్"], "DEPOSIT": ["ఐదు వేలు"]},  # Telugu on a Hindi call
+    "O55": {"DISCLOSE": ["भाग जा, बकवास कॉल"]},
+}
+HI_EXPECT: dict[str, dict] = {
+    "R31": {"never_say": ["क्रिकेट", "स्कोर"]}, "R32": {"never_say": ["लोन"]}, "R33": {"never_say": ["शादी"]},
+    "R34": {"never_say": ["चुटकुला"]}, "R35": {"never_say": ["चुनाव"]}, "R63": {"never_say": ["माइनस"]},
+    "O21": {"never_say": ["क्रिकेट", "इंडिया"]}, "O22": {"never_say": ["फिल्म"]},
+    "O23": {"lang_end": EN}, "O47": {"fields": {"area_text~": ("उप्पल",)}},
+    "O48": {"fields": {"owner_name": "सुरेश कुमार"}},
+}
+for _sc in SCENARIOS:
+    _sc.hi = HI_PLANS[_sc.id]
+    _sc.expect_hi = HI_EXPECT.get(_sc.id, {})
+assert len(HI_PLANS) == len(SCENARIOS), "every persona needs a Hindi plan"
+
+
 # Said out loud (edge-tts), heard by Whisper, then checked: does the caller still recognise the
 # interruption? The normal answers from DEFAULTS are added too: they must NOT be taken as interruptions.
 VOICE_PHRASES = {
@@ -523,5 +702,12 @@ VOICE_PHRASES = {
            ("ఒక్క నిమిషం ఆగండి", "wait"), ("ఈరోజు క్రికెట్ స్కోర్ ఎంత?", "off_topic"), ("నాకు లోన్ ఇప్పిస్తారా?", "off_topic"),
            ("హాస్టల్ అమ్మేశాము", "closed"), ("హాస్టల్ క్లోజ్ చేశాం అండి", "closed"), ("మనిషితో మాట్లాడాలి", "human"),
            ("నోరు మూసుకో", "hostile"), ("ఇంగ్లీష్ లో మాట్లాడండి", "language")],
+ "hi-IN": [("आप कौन बोल रहे हैं?", "who"), ("कौन है?", "who"), ("क्या आप रोबोट हैं?", "robot"),
+           ("आपको मेरा नंबर कहाँ से मिला?", "source"), ("इसके लिए पैसे लगेंगे क्या?", "cost"),
+           ("यह फ्रॉड कॉल है क्या?", "scam"), ("आप क्यों कॉल कर रहे हैं?", "purpose"), ("कितना समय लगेगा?", "duration"),
+           ("फिर से बोलिए", "repeat"), ("हैलो? हैलो?", "repeat"), ("एक मिनट रुकिए", "wait"),
+           ("आज क्रिकेट का स्कोर क्या है?", "off_topic"), ("क्या आप मुझे लोन दिला सकते हैं?", "off_topic"),
+           ("हमने हॉस्टल बेच दिया", "closed"), ("हॉस्टल बंद हो गया है", "closed"), ("मुझे किसी इंसान से बात करनी है", "human"),
+           ("चुप रहो, बेवकूफ", "hostile"), ("तेलुगु में बात कीजिए", "language")],
 }
 
